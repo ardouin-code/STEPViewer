@@ -387,13 +387,16 @@ function analyzeComposites(m) {
     'Smeared material': count(/^SMEARED_(MATERIAL|LAMINATE)_DEFINITION$/),
     'Ply / composite sequences': count(SEQ_RE),
     'Rosettes (cartesian/curve/cylindrical/polar 11)': count(ROSETTE_RE),
-    'Ply orientation angles': count(/^PLY_ORIENTATION_ANGLE$/),
+    'Ply orientation angles': count(/^(PLY|LAID)_ORIENTATION_ANGLE$/),
     'Point zone shapes (core samples)': count(/^POINT_ZONE_SHAPE$/),
     'Edge zone shapes': count(/^EDGE_ZONE_SHAPE$/),
     'Courses / sectors / ply pieces': count(/^(COURSE|SECTOR|PLY_PIECE)$/),
     'LLAI (limited length/area indicators)': count(/(^|_)LLAI$|^(POINT|LINE|AREA)_BASED_LLAI$|^(BUTT|OVERLAP)_SPLICE_AREA$|^USER_DEFINED_LLAI$/)
   };
   res.llai = res.counts['LLAI (limited length/area indicators)'];
+  res.hasCompositeRP = res.recPractices.some(s => /Composite Materials/i.test(s));
+  res.notes = [];
+  res.rosettes = readRosettes(m);
   res.hasComposites = Object.values(res.counts).some(v => v > 0);
   if (!res.hasComposites) return res;
 
@@ -405,8 +408,11 @@ function analyzeComposites(m) {
   for (const id of m.ofType('PRODUCT_DEFINITION_FORMATION', 'PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE')) {
     const a = m.anyArgs(id, 'PRODUCT_DEFINITION_FORMATION', 'PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE'); if (a && a[2] && a[2].k === 'ref') pdfProd.set(id, a[2].v);
   }
-  for (const id of m.ofType('PRODUCT_DEFINITION')) {
-    const a = m.args(id, 'PRODUCT_DEFINITION'); if (!a) continue;
+  // product_definition and its composite subtypes (tables / sequences), which 3DEXPERIENCE writes as simple instances with the inherited attributes
+  const pdArgs = id => { const q = m.ast(id); const p = q.parts.find(x => x.name === 'PRODUCT_DEFINITION') || (q.parts.length === 1 ? q.parts[0] : null); return p ? p.args : null; };
+  const pdTypeNames = []; for (const [k] of bt) if (k === 'PRODUCT_DEFINITION' || SEQ_RE.test(k) || TABLE_KINDS.some(([, re]) => re.test(k)) || /^(PLY|PERCENTAGE_PLY|COMPOSITE|FILAMENT)[A-Z_]*_DEFINITION$/.test(k)) pdTypeNames.push(k);
+  for (const id of m.ofType(...pdTypeNames)) {
+    const a = pdArgs(id); if (!a) continue;
     const prod = a[2] && a[2].k === 'ref' ? pdfProd.get(a[2].v) : undefined;
     pdInfo.set(id, { id, pdId: a[0] ? decodeStr(a[0].v || '') : '', desc: a[1] ? decodeStr(a[1].v || '') : '', product: prod, name: prodName.get(prod) || '' });
   }
@@ -444,18 +450,18 @@ function analyzeComposites(m) {
     const a = m.args(id, 'PROPERTY_DEFINITION_REPRESENTATION'); if (a && a[0] && a[1] && a[0].k === 'ref' && a[1].k === 'ref') { let l = propReps.get(a[0].v); if (!l) propReps.set(a[0].v, l = []); l.push(a[1].v); }
   }
   const repsOf = defId => { const out = []; for (const p of pdProps.get(defId) || []) for (const r of propReps.get(p) || []) out.push({ prop: p, rep: r }); return out; };
-  const repItems = rep => { const a = m.args(rep, 'REPRESENTATION'); return a && a[1] && a[1].k === 'list' ? a[1].v.filter(x => x.k === 'ref').map(x => x.v) : []; };
+  const repItems = rep => { let a = m.args(rep, 'REPRESENTATION'); if (!a) { const q = m.ast(rep); if (q.parts.length === 1) a = q.parts[0].args; } return a && a[1] && a[1].k === 'list' ? a[1].v.filter(x => x.k === 'ref').map(x => x.v) : []; };
   const propName = p => { const a = m.anyArgs(p, 'PROPERTY_DEFINITION'); return a && a[0] ? decodeStr(a[0].v || '') : ''; };
   // rosette relation: ply_orientation_angle (rep_1 = reinforcement_orientation_basis, rep_2 = ply angle rep)
   const rosetteOf = new Map();
-  for (const id of m.ofType('PLY_ORIENTATION_ANGLE')) {
-    const a = m.args(id, 'REPRESENTATION_RELATIONSHIP'); if (a && a[2] && a[3] && a[2].k === 'ref' && a[3].k === 'ref') rosetteOf.set(a[3].v, a[2].v);
+  for (const id of m.ofType('PLY_ORIENTATION_ANGLE', 'LAID_ORIENTATION_ANGLE')) {
+    const q = m.ast(id); const a = m.args(id, 'REPRESENTATION_RELATIONSHIP') || (q.parts.length === 1 ? q.parts[0].args : null); if (a && a[2] && a[3] && a[2].k === 'ref' && a[3].k === 'ref') rosetteOf.set(a[3].v, a[2].v);
   }
   const rosetteInfo = rep => {
     if (!m.has(rep)) return null;
     const names = m.names(rep); const ty = names.find(n => ROSETTE_RE.test(n)) || names.find(n => /REINFORCEMENT_ORIENTATION_BASIS/.test(n)) || '';
-    const a = m.args(rep, 'REPRESENTATION');
-    return { id: rep, name: a && a[0] ? decodeStr(a[0].v || '') : '', type: ty.toLowerCase() };
+    let a = m.args(rep, 'REPRESENTATION'); if (!a) { const q = m.ast(rep); if (q.parts.length === 1) a = q.parts[0].args; }
+    return { id: rep, name: a && a[0] && a[0].k === 'str' ? decodeStr(a[0].v || '') : '', type: ty.toLowerCase() };
   };
   // core samples: POINT_ZONE_SHAPE reachable from the table via product_definition_shape / shape_aspect
   const zoneKind = tablePd => {
@@ -483,15 +489,22 @@ function analyzeComposites(m) {
       }
     }
     const mat = (material.get(pd) || []).find(x => pdInfo.has(x)); if (mat) out.material = pdProduct(mat) || pdLabel(mat);
-    out.shapes = [];
-    for (const pds of m.referencedBy(pd)) if (m.isA(pds, 'PRODUCT_DEFINITION_SHAPE')) for (const sa of m.referencedBy(pds)) if (m.isA(sa, 'SHAPE_ASPECT')) { const a = m.args(sa, 'SHAPE_ASPECT'); if (a && a[0] && a[0].v) out.shapes.push(decodeStr(a[0].v)); }
+    out.shapes = []; out.curves = [];      // curves: boundary curves of the ply (outer bound / inner bounds) as {id, role}
+    for (const pds of m.referencedBy(pd)) if (m.isA(pds, 'PRODUCT_DEFINITION_SHAPE')) for (const sa of m.referencedBy(pds)) if (m.isA(sa, 'SHAPE_ASPECT')) {
+      const a = m.args(sa, 'SHAPE_ASPECT'); const role = a && a[0] && a[0].v ? decodeStr(a[0].v) : ''; if (role) out.shapes.push(role);
+      for (const pr of m.referencedBy(sa)) if (m.isA(pr, 'PROPERTY_DEFINITION')) for (const sdr of m.referencedBy(pr)) if (m.isA(sdr, 'SHAPE_DEFINITION_REPRESENTATION')) {
+        const sa2 = m.args(sdr, 'SHAPE_DEFINITION_REPRESENTATION'); if (!sa2 || !sa2[1] || sa2[1].k !== 'ref') continue;
+        const rep = sa2[1].v; let ra = m.args(rep, 'REPRESENTATION'); if (!ra) { const q = m.ast(rep); if (q.parts.length === 1) ra = q.parts[0].args; }
+        if (ra && ra[1] && ra[1].k === 'list') for (const it of ra[1].v) if (it.k === 'ref' && m.names(it.v).some(n => /(^|_)CURVE$|^POLYLINE$/.test(n)) && !out.curves.some(c => c.id === it.v)) out.curves.push({ id: it.v, role });
+      }
+    }
     return out;
   };
 
   for (const [pd] of pdInfo) {
     const kind = tableKind(pd); if (!kind) continue;
     const info = pdInfo.get(pd);
-    const T = { pd, kind, name: info.name || info.pdId, plies: [], sequences: [], rosettes: [], zones: [...zoneKind(pd)] };
+    const T = { pd, kind, name: info.pdId || info.name, productName: info.name, plies: [], sequences: [], rosettes: [], zones: [...zoneKind(pd)] };
     T.isCoreSample = T.zones.includes('POINT_ZONE_SHAPE');
     // rosettes (property_definition 'basis' on the table)
     for (const { prop, rep } of repsOf(pd)) { if (/basis/i.test(propName(prop)) || m.names(rep).some(n => /REINFORCEMENT_ORIENTATION_BASIS/.test(n))) { const r = rosetteInfo(rep); if (r) T.rosettes.push(r); } }
@@ -520,6 +533,13 @@ function analyzeComposites(m) {
     if (T.kind === 'percentage_laminate_table') { T.percentTotal = T.plies.reduce((s, p) => s + (p.percent || 0), 0); }
     res.tables.push(T);
   }
+  for (const r of res.rosettes) r.tables = res.tables.filter(t => t.rosettes.some(x => x.id === r.id)).map(t => t.name);
+  if (!res.tables.length) {
+    res.notes.push('No laminate tables, plies, sequences or core samples are present in this file.');
+    for (const pc of m.ofType('PRODUCT_DEFINITION_CONTEXT')) { const a = m.args(pc, 'PRODUCT_DEFINITION_CONTEXT'); if (a && a[0] && /composite/i.test(a[0].v || '') && !m.referencedBy(pc).length) res.notes.push("A product_definition_context named '" + decodeStr(a[0].v) + "' is declared but no product_definition uses it, so no composite structure was exported.");
+    }
+  }
+  if (res.rosettes.some(r => !r.tables.length) && res.tables.length === 0) res.notes.push('Rosettes are present but not linked to any laminate table.');
   return res;
 }
 
@@ -539,10 +559,15 @@ function readTriple(m, id, name) {
   return v3(l.v.map(x => parseFloat(x.v)));
 }
 function readPlacement(m, id) {
-  const a = m.args(id, 'AXIS2_PLACEMENT_3D'); if (!a) return null;
-  const loc = a[1].k === 'ref' ? readTriple(m, a[1].v, 'CARTESIAN_POINT') : [0, 0, 0];
-  const z = a[2] && a[2].k === 'ref' ? norm(readTriple(m, a[2].v, 'DIRECTION') || [0, 0, 1]) : [0, 0, 1];
-  let x = a[3] && a[3].k === 'ref' ? readTriple(m, a[3].v, 'DIRECTION') : null;
+  let ast; try { ast = m.ast(id); } catch (e) { return null; }
+  const p3 = ast.parts.find(p => p.name === 'AXIS2_PLACEMENT_3D'); if (!p3) return null;
+  let locRef, axRef, rfRef;
+  const pl = ast.parts.find(p => p.name === 'PLACEMENT');
+  if (pl && p3.args.length <= 2) { locRef = pl.args[0]; axRef = p3.args[0]; rfRef = p3.args[1]; }       // split complex form (3DEXPERIENCE rosettes)
+  else { locRef = p3.args[1]; axRef = p3.args[2]; rfRef = p3.args[3]; }
+  const loc = locRef && locRef.k === 'ref' ? readTriple(m, locRef.v, 'CARTESIAN_POINT') : [0, 0, 0];
+  const z = axRef && axRef.k === 'ref' ? norm(readTriple(m, axRef.v, 'DIRECTION') || [0, 0, 1]) : [0, 0, 1];
+  let x = rfRef && rfRef.k === 'ref' ? readTriple(m, rfRef.v, 'DIRECTION') : null;
   if (!x) x = Math.abs(z[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
   const d = dot(x, z); x = norm([x[0] - d * z[0], x[1] - d * z[1], x[2] - d * z[2]]);
   return { loc: loc || [0, 0, 0], x, z, y: cross(z, x) };
@@ -662,6 +687,133 @@ function setProductFields(m, productId, f) {
   m.setAst(productId, ast);
 }
 
+
+/** All rosettes (reinforcement_orientation_basis and the *_11 subtypes) with their placement. */
+function readRosettes(m) {
+  const out = []; const seen = new Set();
+  const make = (id, itemIds) => {
+    const names = m.names(id); let ty = names.find(n => ROSETTE_RE.test(n)) || ''; let pl = null, itemId = 0;
+    for (const it of itemIds) { const nn = m.names(it); const t2 = nn.find(n => ROSETTE_RE.test(n)); if (t2 && !ty) ty = t2; if (!pl) { try { pl = readPlacement(m, it); } catch (e) { /* not a placement */ } if (pl) itemId = it; } }
+    if (!pl) { try { pl = readPlacement(m, id); } catch (e) { /* none */ } }
+    let a = null; try { const q = m.ast(id); a = (m.args(id, 'REPRESENTATION') || (q.parts.length === 1 ? q.parts[0].args : null)); } catch (e) { /* ignore */ }
+    const nm = a && a[0] && a[0].k === 'str' ? decodeStr(a[0].v || '') : '';
+    let itemName = ''; if (itemId) { const ia = m.args(itemId, 'REPRESENTATION_ITEM'); if (ia && ia[0]) itemName = decodeStr(ia[0].v || ''); }
+    out.push({ id, name: nm || itemName || '#' + id, itemName, type: (ty || 'reinforcement_orientation_basis').toLowerCase(), item: itemId, placement: pl, euler: pl ? toEuler(pl) : null, tables: [] });
+  };
+  for (const id of m.ofType('REINFORCEMENT_ORIENTATION_BASIS')) {
+    seen.add(id); let items = []; try { const q = m.ast(id); const a = m.args(id, 'REPRESENTATION') || (q.parts.length === 1 ? q.parts[0].args : []); const l = a && a[1]; if (l && l.k === 'list') items = l.v.filter(x => x.k === 'ref').map(x => x.v); } catch (e) { /* ignore */ }
+    make(id, items);
+  }
+  for (const id of m.ofType('CARTESIAN_11', 'CURVE_11', 'CYLINDRICAL_11', 'POLAR_11')) if (!seen.has(id) && !out.some(r => r.item === id)) make(id, []);
+  return out;
+}
+
+/* ---- wireframe curves (composite_curve / trimmed_curve / b_spline_curve_with_knots / polyline) ---- */
+const NAMED_COLOURS = { black: [0, 0, 0], white: [1, 1, 1], red: [0.9, 0.1, 0.1], green: [0.1, 0.65, 0.2], blue: [0.1, 0.3, 0.9], yellow: [0.85, 0.75, 0.05], cyan: [0.05, 0.7, 0.8], magenta: [0.8, 0.1, 0.8] };
+const numOf = x => x && x.k === 'num' ? parseFloat(x.v) : NaN;
+function readBSplineGeom(m, id) {
+  let a; try { a = m.ast(id); } catch (e) { return null; }
+  const kn = a.parts.find(p => p.name === 'B_SPLINE_CURVE_WITH_KNOTS'); if (!kn) return null;
+  let deg, ptl, mults, knots, w = null;
+  if (a.parts.length === 1) { const x = kn.args; deg = numOf(x[1]); ptl = x[2]; mults = x[6]; knots = x[7]; }
+  else { const b = a.parts.find(p => p.name === 'B_SPLINE_CURVE'); if (!b) return null; deg = numOf(b.args[0]); ptl = b.args[1]; mults = kn.args[0]; knots = kn.args[1]; const r = a.parts.find(p => p.name === 'RATIONAL_B_SPLINE_CURVE'); if (r && r.args[0].k === 'list') w = r.args[0].v.map(numOf); }
+  if (!ptl || ptl.k !== 'list' || !mults || !knots) return null;
+  const P = ptl.v.map(r => readTriple(m, r.v, 'CARTESIAN_POINT')); if (P.some(p => !p)) return null;
+  const U = []; mults.v.forEach((mu, i) => { for (let k = 0; k < numOf(mu); k++) U.push(numOf(knots.v[i])); });
+  if (U.length !== P.length + deg + 1) return null;
+  return { deg, P, U, w };
+}
+function sampleBSpline(g, perSpan) {
+  const { deg, P, U, w } = g; const n = P.length; const pts = [], ts = [];
+  const at = (t, k) => {
+    const d = []; for (let j = 0; j <= deg; j++) { const p = P[j + k - deg], ww = w ? w[j + k - deg] : 1; d.push([p[0] * ww, p[1] * ww, p[2] * ww, ww]); }
+    for (let r = 1; r <= deg; r++) for (let j = deg; j >= r; j--) {
+      const den = U[j + 1 + k - r] - U[j + k - deg]; const al = den > 0 ? (t - U[j + k - deg]) / den : 0;
+      for (let q = 0; q < 4; q++) d[j][q] = (1 - al) * d[j - 1][q] + al * d[j][q];
+    }
+    const r = d[deg]; return [r[0] / r[3], r[1] / r[3], r[2] / r[3]];
+  };
+  for (let k = deg; k < n; k++) {
+    if (!(U[k + 1] > U[k])) continue;
+    const last = k === n - 1 || !(U[k + 2] > U[k + 1]) && k + 1 >= n;
+    for (let s = 0; s <= perSpan; s++) { if (s === perSpan && !(k === n - 1)) continue; const t = U[k] + (U[k + 1] - U[k]) * s / perSpan; pts.push(at(Math.min(t, U[n] - 1e-12 * Math.max(1, Math.abs(U[n]))), k)); ts.push(t); }
+  }
+  return { pts, ts };
+}
+const d2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
+function trimTarget(m, arr) {            // -> {p:[x,y,z]} | {t:number} | null
+  if (!arr || arr.k !== 'list') return null; let out = null;
+  for (const x of arr.v) { if (x.k === 'ref') { const p = readTriple(m, x.v, 'CARTESIAN_POINT'); if (p) return { p }; } else if (x.k === 'typed' && /PARAMETER_VALUE/.test(x.name)) out = { t: numOf(x.args[0]) }; }
+  return out;
+}
+/** Polyline (array of [x,y,z]) for a curve entity; null if unsupported. */
+function curvePolyline(m, id) {
+  const names = m.names(id);
+  if (names.includes('POLYLINE')) { const a = m.args(id, 'POLYLINE'); return a && a[1] && a[1].k === 'list' ? a[1].v.map(r => readTriple(m, r.v, 'CARTESIAN_POINT')).filter(Boolean) : null; }
+  if (names.includes('B_SPLINE_CURVE_WITH_KNOTS')) { const g = readBSplineGeom(m, id); return g ? sampleBSpline(g, Math.max(12, g.deg * 6)).pts : null; }
+  if (names.includes('LINE')) return null;
+  if (names.includes('TRIMMED_CURVE')) {
+    const a = m.args(id, 'TRIMMED_CURVE'); if (!a) return null;
+    const basis = a[1].k === 'ref' ? a[1].v : 0; const t1 = trimTarget(m, a[2]), t2 = trimTarget(m, a[3]);
+    if (!t1 || !t2) return null;
+    const g = basis && m.isA(basis, 'B_SPLINE_CURVE_WITH_KNOTS') ? readBSplineGeom(m, basis) : null;
+    if (g) {
+      const s = sampleBSpline(g, Math.max(16, g.deg * 8));
+      const idx = tg => { let bi = 0, bd = Infinity; if (tg.p) s.pts.forEach((p, i) => { const d = d2(p, tg.p); if (d < bd) { bd = d; bi = i; } }); else s.ts.forEach((t, i) => { const d = Math.abs(t - tg.t); if (d < bd) { bd = d; bi = i; } }); return bi; };
+      let i1 = idx(t1), i2 = idx(t2); if (i1 > i2) [i1, i2] = [i2, i1];
+      const seg = s.pts.slice(i1, i2 + 1);
+      if (t1.p && t2.p && seg.length) { const lo = d2(seg[0], t1.p) <= d2(seg[0], t2.p); seg[0] = lo ? t1.p : t2.p; seg[seg.length - 1] = lo ? t2.p : t1.p; }
+      return seg;
+    }
+    if (t1.p && t2.p) return [t1.p, t2.p];           // lines (and other basis curves: chord only)
+  }
+  return null;
+}
+function colourOf(m, id) {
+  if (!id || !m.has(id)) return null;
+  const n = m.names(id);
+  if (n.includes('COLOUR_RGB')) { const a = m.args(id, 'COLOUR_RGB'); if (a) return [numOf(a[1]), numOf(a[2]), numOf(a[3])]; }
+  if (n.includes('DRAUGHTING_PRE_DEFINED_COLOUR')) { const a = m.args(id, 'DRAUGHTING_PRE_DEFINED_COLOUR'); const k = a && a[0] ? String(a[0].v).toLowerCase() : ''; return NAMED_COLOURS[k] || null; }
+  return null;
+}
+function extractCurves(m) {
+  // style per item
+  const style = new Map();
+  for (const si of m.ofType('STYLED_ITEM')) {
+    const a = m.args(si, 'STYLED_ITEM'); if (!a || !a[2] || a[2].k !== 'ref' || !a[1] || a[1].k !== 'list') continue;
+    for (const r of a[1].v) if (r.k === 'ref') for (const cs of m.refs(r.v)) if (m.isA(cs, 'CURVE_STYLE')) {
+      const ca = m.args(cs, 'CURVE_STYLE'); const col = ca && ca[3] && ca[3].k === 'ref' ? colourOf(m, ca[3].v) : null; if (col) style.set(a[2].v, col);
+    }
+  }
+  // explicit group labels (shape representations reached through a named property_definition)
+  const label = new Map();
+  for (const sdr of m.ofType('SHAPE_DEFINITION_REPRESENTATION')) {
+    const a = m.args(sdr, 'SHAPE_DEFINITION_REPRESENTATION'); if (!a || a[0].k !== 'ref' || a[1].k !== 'ref') continue;
+    if (!m.isA(a[0].v, 'PROPERTY_DEFINITION')) continue;
+    const pa = m.args(a[0].v, 'PROPERTY_DEFINITION'); const nm = pa && pa[0] ? decodeStr(pa[0].v || '') : ''; if (!nm) continue;
+    const ra = m.args(a[1].v, 'SHAPE_REPRESENTATION'); const items = ra && ra[1] && ra[1].k === 'list' ? ra[1].v : [];
+    for (const it of items) if (it.k === 'ref') label.set(it.v, nm);
+  }
+  const curves = [];
+  for (const id of m.ofType('COMPOSITE_CURVE')) {
+    const a = m.args(id, 'COMPOSITE_CURVE'); if (!a || !a[1] || a[1].k !== 'list') continue;
+    const segs = []; let len = 0; const bb = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+    for (const sr of a[1].v) {
+      if (sr.k !== 'ref') continue; const sa = m.args(sr.v, 'COMPOSITE_CURVE_SEGMENT'); if (!sa || sa[2].k !== 'ref') continue;
+      const pl = curvePolyline(m, sa[2].v); if (!pl || pl.length < 2) continue;
+      segs.push(pl);
+      for (let i = 0; i < pl.length; i++) { const p = pl[i]; for (let q = 0; q < 3; q++) { if (p[q] < bb[q]) bb[q] = p[q]; if (p[q] > bb[q + 3]) bb[q + 3] = p[q]; } if (i) len += Math.sqrt(d2(pl[i - 1], p)); }
+    }
+    if (!segs.length) continue;
+    const name = decodeStr(a[0].v || '') || '#' + id;
+    const group = label.get(id) || name.replace(/[\s._-]*\d+$/, '') || 'Curves';
+    curves.push({ id, name, group, color: style.get(id) || null, segs, length: len, bbox: bb, points: segs.reduce((s, x) => s + x.length, 0) });
+  }
+  const groups = new Map();
+  for (const c of curves) { let g = groups.get(c.group); if (!g) groups.set(c.group, g = []); g.push(c); }
+  return { curves, groups: [...groups.entries()].map(([name, list]) => ({ name, curves: list })) };
+}
+
 /* ------------------------------------------------------------------ */
 /* Sample file                                                         */
 /* ------------------------------------------------------------------ */
@@ -772,6 +924,6 @@ function makeSample() {
   return 'ISO-10303-21;\nHEADER;\n' + header.map(h => h + ';').join('\n') + '\nENDSEC;\nDATA;\n' + L.join('\n') + '\nENDSEC;\nEND-ISO-10303-21;\n';
 }
 
-const API = { StepModel, parseBody, serBody, decodeStr, analyzeComposites, laminateShorthand, buildAssembly, setInstanceTransform, setProductFields, readPlacement, toEuler, fromEuler, makeSample, fmtNum, quickNames, splitStatements };
+const API = { extractCurves, readRosettes, StepModel, parseBody, serBody, decodeStr, analyzeComposites, laminateShorthand, buildAssembly, setInstanceTransform, setProductFields, readPlacement, toEuler, fromEuler, makeSample, fmtNum, quickNames, splitStatements };
 if (typeof module !== 'undefined' && module.exports) module.exports = API; else root.StepCore = API;
 })(typeof self !== 'undefined' ? self : this);

@@ -1,0 +1,614 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>STEP AP242 Viewer &amp; Editor</title>
+<meta name="claude:search" content="A browser STEP (ISO 10303-21, AP242) file viewer and editor. Open a .step/.stp file, see the 3D model and assembly tree, edit product names, instance placements and raw entities, and inspect AP242 composite data such as ply laminate tables, plies, rosettes and core samples with laminate shorthand. Looks like a compact CAD tool with three panes.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--bg:#f6f7f9;--panel:#fff;--line:#d9dde3;--ink:#1c2330;--mute:#667085;--acc:#005386;--acc2:#e8f1f8;--warn:#b54708;--err:#b42318;--ok:#067647;--view:#eef1f5}
+@media (prefers-color-scheme:dark){:root{--bg:#12161c;--panel:#1a2029;--line:#2e3744;--ink:#e6eaf0;--mute:#98a2b3;--acc:#5fb3ea;--acc2:#1d2e3d;--warn:#fdb022;--err:#f97066;--ok:#47cd89;--view:#0f1318}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font:13px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink);display:flex;flex-direction:column}
+button,input,select,textarea{font:inherit;color:inherit}
+button{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:4px 10px;cursor:pointer}
+button:hover:not(:disabled){border-color:var(--acc);color:var(--acc)}
+button:disabled{opacity:.45;cursor:default}
+button.primary{background:var(--acc);border-color:var(--acc);color:#fff}
+button.primary:hover:not(:disabled){color:#fff;filter:brightness(1.1)}
+input,textarea,select{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:4px 6px;min-width:0}
+textarea{font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;width:100%;resize:vertical}
+.bar{display:flex;gap:6px;align-items:center;padding:6px 10px;background:var(--panel);border-bottom:1px solid var(--line);flex-wrap:wrap}
+.bar h1{font-size:14px;margin:0 8px 0 0;font-weight:650}
+.bar .sp{flex:1}
+.pill{font-size:11px;padding:1px 7px;border-radius:99px;background:var(--acc2);color:var(--acc)}
+#main{flex:1;display:grid;grid-template-columns:minmax(240px,300px) 1fr minmax(300px,380px);min-height:0}
+@media (max-width:900px){#main{grid-template-columns:1fr;grid-auto-rows:minmax(300px,auto);overflow:auto}}
+.col{background:var(--panel);display:flex;flex-direction:column;min-height:0;min-width:0}
+#left{border-right:1px solid var(--line)}#right{border-left:1px solid var(--line)}
+.tabs{display:flex;border-bottom:1px solid var(--line)}
+.tabs button{flex:1;border:0;border-radius:0;border-bottom:2px solid transparent;background:none;padding:7px 4px}
+.tabs button.on{border-bottom-color:var(--acc);color:var(--acc);font-weight:600}
+.pane{flex:1;overflow:auto;padding:8px;min-height:0}
+#view{background:var(--view);min-height:260px}
+#v3d{position:relative;flex:1;min-height:140px;background:var(--view)}
+#v3d canvas{display:block;width:100%;height:100%}
+#plydock{flex:none;height:48%;min-height:170px;border-top:2px solid var(--line);overflow:auto;background:var(--panel);padding:8px 10px}
+#plydock[hidden]{display:none}
+.ptab td,.ptab th{padding:3px 6px}.ptab th{z-index:1}.ptab tr[data-ply]{cursor:pointer}.ptab tr[data-ply]:hover td{background:var(--acc2)}
+.ptab svg.ic{width:18px;height:18px;vertical-align:middle}
+.chip2{display:inline-block;margin:0 4px 3px 0;padding:0 7px;border-radius:99px;border:1px solid var(--line);font-size:12px}
+#vmsg{position:absolute;left:10px;top:8px;right:10px;font-size:12px;color:var(--mute);pointer-events:none}
+#vtools{position:absolute;right:8px;bottom:8px;display:flex;gap:4px}
+.tree ul{list-style:none;margin:0;padding-left:14px;border-left:1px dotted var(--line)}
+.tree>ul{padding-left:0;border:0}
+.tree li>div{padding:2px 6px;border-radius:5px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tree li>div:hover{background:var(--acc2)}
+.tree li>div.sel,.row.sel{background:var(--acc2);outline:1px solid var(--acc)}
+.mute{color:var(--mute)}.warn{color:var(--warn)}.err{color:var(--err)}.ok{color:var(--ok)}
+.row{padding:4px 6px;border-radius:5px;cursor:pointer;border-bottom:1px solid var(--line);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row:hover{background:var(--acc2)}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
+h3{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--mute);margin:14px 0 6px}
+h3:first-child{margin-top:0}
+.grid2{display:grid;grid-template-columns:auto 1fr;gap:4px 8px;align-items:center}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:4px 6px}
+.grid3 label{display:flex;flex-direction:column;font-size:11px;color:var(--mute)}
+.big{font-size:20px;font-weight:650;letter-spacing:.01em;word-break:break-all}
+table{border-collapse:collapse;width:100%;font-size:12px}
+th,td{border-bottom:1px solid var(--line);padding:3px 5px;text-align:left;white-space:nowrap}
+tr.sel td{background:var(--acc2)}
+.cnt td{white-space:normal}.cnt td.n{white-space:nowrap}
+th{color:var(--mute);font-weight:600;position:sticky;top:0;background:var(--panel)}
+td.n,th.n{text-align:right}
+.chips a{display:inline-block;margin:1px 3px 1px 0;padding:0 6px;border-radius:99px;background:var(--acc2);color:var(--acc);cursor:pointer;text-decoration:none;font-size:12px}
+#status{padding:3px 10px;border-top:1px solid var(--line);background:var(--panel);color:var(--mute);font-size:12px;display:flex;gap:12px}
+#drop{position:fixed;inset:0;background:color-mix(in srgb,var(--acc) 18%,transparent);border:3px dashed var(--acc);display:none;align-items:center;justify-content:center;font-size:20px;z-index:9;pointer-events:none}
+.note{font-size:12px;color:var(--mute);margin:4px 0}
+.bad{background:color-mix(in srgb,var(--err) 12%,transparent)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+.tb{display:flex;gap:6px;margin-bottom:6px}.tb button{padding:2px 8px;font-size:12px}
+.nav,.nav ul{list-style:none;margin:0;padding:0}
+.nav ul{margin-left:11px;padding-left:5px;border-left:1px solid var(--line)}
+.nav .n{display:flex;align-items:center;gap:5px;padding:2px 4px;border-radius:5px;cursor:pointer;min-height:24px}
+.nav .n:hover{background:var(--acc2)}
+.nav .n.sel{background:var(--acc2);outline:1px solid var(--acc)}
+.nav .car{width:14px;height:14px;flex:none;display:inline-flex;align-items:center;justify-content:center;color:var(--mute);transition:transform .12s}
+.nav .car.open{transform:rotate(90deg)}.nav .car.none{visibility:hidden}
+.nav svg.ic{width:18px;height:18px;flex:none}
+.nav .lb{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nav .lb small{color:var(--mute);margin-left:5px}
+.nav .bd{flex:none;font-size:11px;padding:0 6px;border-radius:99px;background:var(--bg);border:1px solid var(--line);color:var(--mute);font-variant-numeric:tabular-nums}
+.nav .bd.a{color:var(--acc);border-color:var(--acc)}
+.c-prod{color:#0a6bb0}.c-part{color:#4a7fb0}.c-inst{color:#2f9e8f}.c-comp{color:#d9480f}.c-ply{color:#c2410c}.c-seq{color:#8a6d3b}.c-core{color:#7c3aed}.c-ros{color:#0e9f6e}.c-mat{color:#a16207}.c-fold{color:#8b95a5}
+@media (prefers-color-scheme:dark){.c-prod{color:#5fb3ea}.c-part{color:#8db6dc}.c-inst{color:#4cc7b5}.c-comp{color:#fb923c}.c-ply{color:#fdba74}.c-seq{color:#d6b370}.c-core{color:#a78bfa}.c-ros{color:#4ade80}.c-mat{color:#facc15}}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head>
+<body>
+<div class="bar">
+  <h1>STEP viewer &amp; editor</h1><span class="pill" id="schema">no file</span>
+  <button id="bOpen" class="primary">Open…</button>
+  <button id="bSample">Sample</button>
+  <button id="bUndo" disabled>Undo</button><button id="bRedo" disabled>Redo</button>
+  <button id="bValidate" disabled>Validate</button>
+  <span class="sp"></span>
+  <span class="mute" id="fname"></span>
+  <button id="bSave" disabled>Save .stp</button>
+  <input type="file" id="file" accept=".step,.stp,.p21,.txt" hidden>
+</div>
+<div id="main">
+  <div class="col" id="left">
+    <div class="tabs" id="tabs"><button data-t="asm" class="on">Assembly</button><button data-t="comp">Composites</button><button data-t="ent">Entities</button><button data-t="hdr">Header</button></div>
+    <div class="pane" id="pane"></div>
+  </div>
+  <div class="col" id="view"><div id="v3d"><div id="vmsg">Open a STEP file or load the sample. Drag &amp; drop works too.</div><div id="vtools"><button id="bFit">Fit</button><button id="bWire">Wire</button></div></div><div id="plydock" hidden></div></div>
+  <div class="col" id="right"><div class="pane" id="insp"><p class="mute">Select an item in the tree, the composites list or the entity list.</p></div></div>
+</div>
+<div id="status"><span id="stat1">Ready</span><span id="stat2"></span></div>
+<div id="drop">Drop STEP file</div>
+
+<script src="step-core.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/occt-import-js@0.0.23/dist/occt-import-js.js"></script>
+<script type="module">
+let THREE = null, OrbitControls = null;
+try { THREE = await import('three'); ({ OrbitControls } = await import('three/addons/controls/OrbitControls.js')); } catch (e) { THREE = null; }
+
+const SC = window.StepCore;
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const dec = SC.decodeStr;
+
+/* ---------------- state ---------------- */
+const st = { model: null, name: 'model.stp', hist: [], fut: [], tab: 'asm', asm: null, comp: null, sel: null, filter: '', limit: 300, dirty: false, open: new Map(), mode: 'default' };
+
+/* ---------------- 3D ---------------- */
+const view = $('v3d');
+let renderer = null, scene = null, camera = null, controls = null;
+let modelGroup = null, wire = false, nodeInfos = [], hilite = [];
+if (THREE) {
+  try {
+    renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    view.prepend(renderer.domElement);
+    scene = new THREE.Scene();
+    camera = new THREE.PerspectiveCamera(40, 1, 0.1, 1e7);
+    camera.position.set(1, -1.2, 0.9); camera.up.set(0, 0, 1);
+    controls = new OrbitControls(camera, renderer.domElement);
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 1.1));
+    const dl = new THREE.DirectionalLight(0xffffff, 1.4); dl.position.set(1, -2, 3); scene.add(dl);
+  } catch (e) { renderer = null; }
+}
+function resize() { if (!renderer) return; const r = view.getBoundingClientRect(); renderer.setSize(r.width, r.height, false); camera.aspect = r.width / Math.max(r.height, 1); camera.updateProjectionMatrix(); }
+new ResizeObserver(resize).observe(view); resize();
+(function loop() { requestAnimationFrame(loop); if (renderer) { controls.update(); renderer.render(scene, camera); } })();
+function fit() {
+  if (!modelGroup) return;
+  const b = new THREE.Box3().setFromObject(modelGroup); if (b.isEmpty()) return;
+  const c = b.getCenter(new THREE.Vector3()), s = b.getSize(new THREE.Vector3()).length() || 1;
+  controls.target.copy(c); camera.position.copy(c).add(new THREE.Vector3(0.9, -1.1, 0.8).normalize().multiplyScalar(s * 1.4));
+  camera.near = s / 1000; camera.far = s * 100; camera.updateProjectionMatrix();
+}
+$('bFit').onclick = fit;
+$('bWire').onclick = () => { wire = !wire; if (modelGroup) modelGroup.traverse(o => { if (o.isMesh) o.material.wireframe = wire; }); };
+
+let occtP = null, render3dTimer = 0, renderSeq = 0, occtWhy = '';
+/* The engine's .wasm is normally fetched from the CDN, but artifact pages may not fetch other hosts.
+   So: try bytes cached in IndexedDB, then the CDN fetch, then ask for the file (occt-import-js.wasm). */
+const idb = {
+  open() { return new Promise((res, rej) => { const r = indexedDB.open('stepviewer', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); },
+  async get(k) { try { const db = await this.open(); return await new Promise(res => { const q = db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); }); } catch (e) { return null; } },
+  async put(k, v) { try { const db = await this.open(); await new Promise(res => { const t = db.transaction('kv', 'readwrite'); t.objectStore('kv').put(v, k); t.oncomplete = res; t.onerror = res; }); } catch (e) { /* storage unavailable */ } }
+};
+async function startOcct(wasmBinary) {
+  const opts = wasmBinary ? { wasmBinary } : { locateFile: n => n === 'occt-import-js.wasm' ? new URL('occt-import-js.wasm', location.href).href : 'https://cdn.jsdelivr.net/npm/occt-import-js@0.0.23/dist/' + n };
+  return await Promise.race([window.occtimportjs(opts), new Promise((_, rej) => setTimeout(() => rej(new Error('timed out')), 25000))]);
+}
+function getOcct() {
+  if (occtP) return occtP;
+  occtP = (async () => {
+    if (typeof window.occtimportjs !== 'function') { occtWhy = 'script'; return null; }
+    const cached = await idb.get('occt-wasm');
+    if (cached) { try { return await startOcct(cached); } catch (e) { /* fall through */ } }
+    try { return await startOcct(null); } catch (e) { occtWhy = 'wasm'; return null; }
+  })();
+  return occtP;
+}
+async function useWasmFile(file) {
+  const buf = await file.arrayBuffer(); const msg = $('vmsg'); msg.textContent = 'Starting 3D engine…';
+  try { occtP = Promise.resolve(await startOcct(buf)); idb.put('occt-wasm', buf); occtWhy = ''; if (st.model) render3d(true); else msg.textContent = '3D engine ready. Open a STEP file.'; }
+  catch (e) { occtP = null; occtWhy = 'wasm'; showNoEngine('That file did not start as the OpenCascade engine (' + e.message + ').'); }
+}
+function showNoEngine(extra) {
+  const msg = $('vmsg'); msg.innerHTML = '';
+  const p = document.createElement('div');
+  p.textContent = (extra ? extra + ' ' : '') + (occtWhy === 'script'
+    ? '3D engine script (occt-import-js) did not load from the CDN, so there is no 3D view. Tree, composites and editing still work.'
+    : 'The 3D engine could not download its WebAssembly file (artifact pages usually cannot fetch other sites). Choose occt-import-js.wasm once (from the npm package occt-import-js, dist folder); it is kept in this browser afterwards. Tree, composites and editing work without it.');
+  msg.appendChild(p);
+  if (occtWhy !== 'script') {
+    const inp = document.createElement('input'); inp.type = 'file'; inp.accept = '.wasm'; inp.style.cssText = 'pointer-events:auto;margin-top:6px;max-width:100%';
+    inp.onchange = () => inp.files[0] && useWasmFile(inp.files[0]); msg.appendChild(inp);
+  }
+}
+function schedule3d(first) { clearTimeout(render3dTimer); render3dTimer = setTimeout(() => render3d(first), first ? 0 : 450); }
+async function render3d(first) {
+  const my = ++renderSeq; const msg = $('vmsg');
+  if (!renderer) { msg.textContent = '3D view unavailable (WebGL or three.js could not start). Tree, composites and editing still work.'; return; }
+  msg.textContent = 'Building 3D view…';
+  const occt = await getOcct();
+  if (!occt) { occtP = null; showNoEngine(''); return; }
+  if (my !== renderSeq) return;
+  let res;
+  try { res = occt.ReadStepFile(new TextEncoder().encode(st.model.serialize()), { linearUnit: 'millimeter', linearDeflection: 0.1, angularDeflection: 0.5 }); }
+  catch (e) { msg.textContent = 'OpenCascade could not read this model: ' + e.message; return; }
+  if (my !== renderSeq) return;
+  if (modelGroup) { scene.remove(modelGroup); modelGroup.traverse(o => { if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); } }); }
+  modelGroup = new THREE.Group(); nodeInfos = []; hilite = [];
+  if (!res.success || !res.meshes.length) { msg.textContent = res.success ? 'No solid/shell geometry in this file (data-only STEP). Use the tree and editors.' : 'OpenCascade could not read the geometry.'; scene.add(modelGroup); return; }
+  const meshes = res.meshes.map((m, i) => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(m.attributes.position.array, 3));
+    if (m.attributes.normal) g.setAttribute('normal', new THREE.Float32BufferAttribute(m.attributes.normal.array, 3)); else g.computeVertexNormals();
+    g.setIndex(m.index.array);
+    const col = m.color ? new THREE.Color(m.color[0], m.color[1], m.color[2]) : new THREE.Color(0x8aa4bd);
+    const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: col, metalness: 0.1, roughness: 0.6, side: THREE.DoubleSide, wireframe: wire }));
+    mesh.userData.idx = i; mesh.name = m.name || ''; modelGroup.add(mesh); return mesh;
+  });
+  (function walk(n, path) { const info = { name: n.name || '', meshes: [...(n.meshes || [])], path }; nodeInfos.push(info); (n.children || []).forEach(c => { const ci = walk(c, path + '/' + (c.name || '')); info.meshes.push(...ci.meshes); }); return info; })(res.root, '');
+  scene.add(modelGroup); msg.textContent = ''; $('stat2').textContent = meshes.length + ' meshes';
+  if (first) fit(); applyHilite();
+}
+function meshesFor(name, k) {
+  const c = nodeInfos.filter(n => n.name === name && n.meshes.length); return (c[k] || c[0] || { meshes: [] }).meshes;
+}
+function setHighlight(set, color) {
+  if (!modelGroup) return;
+  const on = set && set.size > 0;
+  modelGroup.children.forEach((m, i) => {
+    const hit = on && set.has(i);
+    m.material.emissive.setHex(hit ? color : 0x000000);
+    m.material.transparent = on && !hit; m.material.opacity = on && !hit ? 0.18 : 1; m.material.depthWrite = !(on && !hit); m.material.needsUpdate = true;
+  });
+}
+function meshesByName(names) {
+  const set = new Set(); const want = names.filter(Boolean);
+  if (!want.length) return set;
+  for (const pass of [0, 1]) {            // exact match first, then substring
+    nodeInfos.forEach(n => { if (n.name && want.some(w => pass ? n.name.includes(w) : n.name === w)) n.meshes.forEach(i => set.add(i)); });
+    if (set.size) break;
+  }
+  return set;
+}
+function selectedPlyNames() {            // names of the plies to highlight for the current composites selection
+  const s = st.sel; if (!s || s.kind !== 'comp') return null;
+  const t = st.comp.tables[s.i]; if (!t) return null;
+  const list = s.ply != null ? [t.plies[s.ply]] : t.plies;
+  return list.filter(Boolean).map(p => p.name);
+}
+function applyHilite() {
+  if (!modelGroup) return;
+  const s = st.sel;
+  if (s && s.kind === 'asm') {
+    const flat = flatAsm(); const node = flat[s.i]; if (!node) return setHighlight(null);
+    const k = flat.slice(0, s.i).filter(n => n.name === node.name).length;
+    return setHighlight(new Set(meshesFor(node.name, k)), 0x1a5fb4);
+  }
+  const names = selectedPlyNames();
+  if (names) {
+    const set = meshesByName(names);
+    setHighlight(set, 0xd9480f);
+    const t = st.comp.tables[s.i];
+    $('stat2').textContent = set.size ? 'Highlighted ' + set.size + ' mesh' + (set.size > 1 ? 'es' : '') + (s.ply != null ? ' for ' + t.plies[s.ply].name : ' for ' + t.name) : 'No 3D geometry in this file matches ' + (s.ply != null ? t.plies[s.ply].name : 'the plies of ' + t.name) + ' (it may carry only the laminate table data)';
+    return;
+  }
+  setHighlight(null);
+}
+const ray = THREE && new THREE.Raycaster(), ptr = THREE && new THREE.Vector2(); let down = null;
+if (renderer) renderer.domElement.addEventListener('pointerdown', e => { down = [e.clientX, e.clientY]; });
+if (renderer) renderer.domElement.addEventListener('pointerup', e => {
+  if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4 || !modelGroup) return;
+  const r = renderer.domElement.getBoundingClientRect(); ptr.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(ptr, camera); const hit = ray.intersectObjects(modelGroup.children)[0]; if (!hit) return;
+  const idx = hit.object.userData.idx; const ni = nodeInfos.filter(n => n.meshes.length === 1 && n.meshes[0] === idx)[0] || nodeInfos.filter(n => n.meshes.includes(idx)).pop();
+  if (!ni) return; const same = nodeInfos.filter(n => n.name === ni.name && n.meshes.length); const k = Math.max(0, same.indexOf(ni));
+  const flat = flatAsm(); let seen = -1, at = -1; flat.forEach((n, i) => { if (n.name === ni.name) { seen++; if (seen === k && at < 0) at = i; } });
+  if (at >= 0) { setTab('asm'); select({ kind: 'asm', i: at }); return; }
+  for (let ti = 0; ti < st.comp.tables.length; ti++) { const pi = st.comp.tables[ti].plies.findIndex(p => p.name && (p.name === ni.name || p.name === hit.object.name)); if (pi >= 0) { setTab('comp'); select({ kind: 'comp', i: ti, ply: pi }); return; } }
+});
+
+/* ---------------- model lifecycle ---------------- */
+function setStatus(t, cls) { const s = $('stat1'); s.textContent = t; s.className = cls || ''; }
+function load(text, name) {
+  setStatus('Parsing…');
+  setTimeout(() => {
+    try {
+      const m = new SC.StepModel(text);
+      if (!m.size) throw new Error('No DATA entities found – is this a Part 21 (.stp) file?');
+      st.model = m; st.name = name; st.hist = []; st.fut = []; st.sel = null; st.dirty = false;
+      refresh(true);
+      setStatus('Loaded ' + name + ' – ' + m.size.toLocaleString() + ' entities' + (m.errors.length ? ' (' + m.errors.length + ' parse warnings)' : ''), m.errors.length ? 'warn' : 'ok');
+      schedule3d(true);
+    } catch (e) { setStatus('Could not open: ' + e.message, 'err'); }
+  }, 20);
+}
+function commit(fn, label) {
+  const before = st.model.serialize();
+  try { fn(); } catch (e) { setStatus(e.message, 'err'); return false; }
+  st.hist.push(before); if (st.hist.length > 40) st.hist.shift(); st.fut = []; st.dirty = true;
+  refresh(); schedule3d(false); setStatus(label || 'Edited', 'ok'); return true;
+}
+function restore(text) { st.model = new SC.StepModel(text); st.sel = st.sel && st.sel.kind === 'ent' && !st.model.has(st.sel.id) ? null : st.sel; refresh(); schedule3d(false); }
+$('bUndo').onclick = () => { if (!st.hist.length) return; st.fut.push(st.model.serialize()); restore(st.hist.pop()); setStatus('Undone'); };
+$('bRedo').onclick = () => { if (!st.fut.length) return; st.hist.push(st.model.serialize()); restore(st.fut.pop()); setStatus('Redone'); };
+$('bOpen').onclick = () => $('file').click();
+$('file').onchange = e => { const f = e.target.files[0]; if (f) f.text().then(t => load(t, f.name)); e.target.value = ''; };
+$('bSample').onclick = () => load(SC.makeSample(), 'sample_composites.stp');
+addEventListener('dragover', e => { e.preventDefault(); $('drop').style.display = 'flex'; });
+addEventListener('dragleave', e => { if (!e.relatedTarget) $('drop').style.display = 'none'; });
+addEventListener('drop', e => { e.preventDefault(); $('drop').style.display = 'none'; const f = e.dataTransfer.files[0]; if (f) f.text().then(t => load(t, f.name)); });
+$('bSave').onclick = async () => {
+  if (!st.model) return;
+  const dl = window.claude && window.claude.use ? await window.claude.use('downloads').catch(() => null) : null;
+  if (!dl) { setStatus('Saving is not available in this view; use "Copy" in the Header tab or open the page in claude.ai.', 'warn'); return; }
+  const base = st.name.replace(/\.(step|stp|p21|txt)$/i, '');
+  try { await dl.save({ filename: base + (st.dirty ? '_edited' : '') + '.stp', data: new Blob([st.model.serialize()], { type: 'text/plain' }) }); setStatus('Saved', 'ok'); }
+  catch (e) { setStatus(e && e.code === 'declined' ? 'Save cancelled' : 'Save failed: ' + (e.message || e.code), 'warn'); }
+};
+$('bValidate').onclick = () => {
+  const r = st.model.validate(); setTab('ent'); st.sel = { kind: 'val', r };
+  renderInspector(); setStatus(r.problems.length ? r.problems.length + ' problem(s) found' : 'No syntax or reference problems in ' + r.total.toLocaleString() + ' entities', r.problems.length ? 'warn' : 'ok');
+};
+
+/* ---------------- refresh ---------------- */
+function flatAsm() { const out = []; (function w(n) { out.push(n); n.children.forEach(w); })({ children: st.asm ? st.asm.roots : [], name: '' }); out.shift(); return out; }
+function refresh(resetTab) {
+  const m = st.model; if (!m) return;
+  st.asm = SC.buildAssembly(m); st.comp = SC.analyzeComposites(m);
+  $('schema').textContent = (m.fileSchema().split(/[\s{]/)[0] || 'STEP').replace(/_MIM_LF.*/, '').replace('MANAGED_MODEL_BASED_3D_ENGINEERING', 'MBE');
+  $('fname').textContent = st.name + (st.dirty ? ' •' : '');
+  ['bSave', 'bValidate'].forEach(i => $(i).disabled = false);
+  $('bUndo').disabled = !st.hist.length; $('bRedo').disabled = !st.fut.length;
+  if (resetTab) setTab(st.comp.hasComposites && !st.asm.roots.length ? 'comp' : 'asm'); else renderPane();
+  renderInspector();
+}
+function setTab(t) { st.tab = t; [...$('tabs').children].forEach(b => b.classList.toggle('on', b.dataset.t === t)); renderPane(); }
+$('tabs').onclick = e => { if (e.target.dataset.t) setTab(e.target.dataset.t); };
+
+
+/* ---------------- navigator tree (3DEXPERIENCE-style) ---------------- */
+const CUBE = 'M8 1.6 14 4.8v6.4L8 14.4 2 11.2V4.8z';
+function clipLine(px, py, dx, dy, x0, y0, x1, y1) { // Liang–Barsky: line p + t d clipped to the rect
+  let t0 = -1e3, t1 = 1e3; const p = [-dx, dx, -dy, dy], q = [px - x0, x1 - px, py - y0, y1 - py];
+  for (let i = 0; i < 4; i++) { if (p[i] === 0) { if (q[i] < 0) return null; } else { const t = q[i] / p[i]; if (p[i] < 0) t0 = Math.max(t0, t); else t1 = Math.min(t1, t); } }
+  return t0 < t1 ? [px + t0 * dx, py + t0 * dy, px + t1 * dx, py + t1 * dy] : null;
+}
+function icon(kind, angle) {
+  const S = (inner, cls) => '<svg class="ic ' + cls + '" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">' + inner + '</svg>';
+  switch (kind) {
+    case 'product': return S('<path d="M5.2 1.8 9.4 4v4.2L5.2 10.4 1 8.2V4z"/><path d="M5.2 6v4.4M1 4l4.2 2L9.4 4"/><path d="M10.8 6.2 15 8.4v4.2l-4.2 2.2-4.2-2.2V10"/><path d="M10.8 10.6v4.2M6.6 8.4l4.2 2.2 4.2-2.2"/>', 'c-prod');
+    case 'part': return S('<path d="' + CUBE + '" fill="currentColor" fill-opacity=".18"/><path d="M8 8.1v6.3M8 8.1 2 4.8M8 8.1l6-3.3"/>', 'c-part');
+    case 'instance': return S('<path d="' + CUBE + '" fill="currentColor" fill-opacity=".1"/><path d="M8 8.1v6.3M8 8.1 2 4.8M8 8.1l6-3.3"/><circle cx="12.6" cy="12.8" r="2.6" fill="var(--panel)"/><path d="M11.4 12.8h2.4m-1-1 1 1-1 1" stroke-width="1"/>', 'c-inst');
+    case 'composite': return S('<path d="M8 2 14.5 5 8 8 1.5 5z" fill="currentColor" fill-opacity=".25"/><path d="m1.5 8 6.5 3 6.5-3"/><path d="m1.5 11 6.5 3 6.5-3"/>', 'c-comp');
+    case 'thickness': return S('<path d="M8 2 14.5 5 8 8 1.5 5z" fill="currentColor" fill-opacity=".25"/><path d="m1.5 8 6.5 3 6.5-3"/>', 'c-comp');
+    case 'core': return S('<ellipse cx="8" cy="3.8" rx="4.6" ry="1.9" fill="currentColor" fill-opacity=".25"/><path d="M3.4 3.8v8.4c0 1 2 1.9 4.6 1.9s4.6-.9 4.6-1.9V3.8"/><path d="M3.4 7.2c0 1 2 1.9 4.6 1.9s4.6-.9 4.6-1.9" stroke-width=".9"/>', 'c-core');
+    case 'seq': return S('<path d="M2 4h12M2 8h12M2 12h12"/><circle cx="2" cy="4" r=".6" fill="currentColor"/><circle cx="2" cy="8" r=".6" fill="currentColor"/><circle cx="2" cy="12" r=".6" fill="currentColor"/>', 'c-seq');
+    case 'rosette': return S('<circle cx="8" cy="8" r="5.6"/><path d="M8 8h5.2m-1.2-1.3 1.3 1.3-1.3 1.3M8 8V2.8m-1.3 1.2L8 2.7 9.3 4"/>', 'c-ros');
+    case 'material': return S('<rect x="2" y="3" width="12" height="10" rx="1.5" fill="currentColor" fill-opacity=".2"/><path d="M4 6h8M4 8.5h8M4 11h8" stroke-width=".9"/>', 'c-mat');
+    case 'folder': return S('<path d="M1.8 4.2c0-.6.4-1 1-1h3.2l1.4 1.6h6c.6 0 1 .4 1 1v6.2c0 .6-.4 1-1 1H2.8c-.6 0-1-.4-1-1z" fill="currentColor" fill-opacity=".15"/>', 'c-fold');
+    case 'ply': {
+      const a = ((angle == null ? 0 : angle) % 180) * Math.PI / 180, dx = Math.cos(a), dy = -Math.sin(a);
+      const x0 = 2.6, y0 = 3.8, x1 = 13.4, y1 = 12.2; let lines = '';
+      for (const o of [-4.4, -2.2, 0, 2.2, 4.4]) { const c = clipLine(8 - dy * o, 8 + dx * o, dx, dy, x0, y0, x1, y1); if (c) { const r = c.map(v => Math.round(v * 100) / 100); lines += '<path d="M' + r[0] + ' ' + r[1] + 'L' + r[2] + ' ' + r[3] + '" stroke-width="1"/>'; } }
+      return S('<rect x="1.8" y="3" width="12.4" height="10" rx="1.6" fill="currentColor" fill-opacity=".12"/>' + (angle == null ? '' : lines), 'c-ply');
+    }
+  }
+  return S('<circle cx="8" cy="8" r="4"/>', 'c-fold');
+}
+function treeOpen(key, depth) { if (st.open.has(key)) return st.open.get(key); return st.mode === 'all' ? true : st.mode === 'none' ? false : depth < 2; }
+/* node: {key, label, sub, icon, angle, badge, badgeAcc, sel, onclick, children} */
+function drawTree(nodes, depth) {
+  const ul = document.createElement('ul');
+  for (const n of nodes) {
+    const li = document.createElement('li'); const row = document.createElement('div'); row.className = 'n' + (n.sel ? ' sel' : '');
+    const hasKids = n.children && n.children.length; const open = hasKids && treeOpen(n.key, depth);
+    const car = document.createElement('span'); car.className = 'car' + (open ? ' open' : '') + (hasKids ? '' : ' none');
+    car.innerHTML = '<svg width="9" height="9" viewBox="0 0 8 8"><path d="M2 1l4 3-4 3z" fill="currentColor"/></svg>';
+    car.onclick = e => { e.stopPropagation(); st.open.set(n.key, !treeOpen(n.key, depth)); renderPane(); };
+    row.appendChild(car); row.insertAdjacentHTML('beforeend', icon(n.icon, n.angle));
+    const lb = document.createElement('span'); lb.className = 'lb'; lb.textContent = n.label; if (n.sub) { const s = document.createElement('small'); s.textContent = n.sub; lb.appendChild(s); } if (n.title) row.title = n.title;
+    row.appendChild(lb);
+    if (n.badge) { const b = document.createElement('span'); b.className = 'bd' + (n.badgeAcc ? ' a' : ''); b.textContent = n.badge; row.appendChild(b); }
+    row.onclick = () => n.onclick && n.onclick(); row.ondblclick = () => { if (hasKids) { st.open.set(n.key, !treeOpen(n.key, depth)); renderPane(); } };
+    li.appendChild(row);
+    if (open) li.appendChild(drawTree(n.children, depth + 1));
+    ul.appendChild(li);
+  }
+  return ul;
+}
+function treeToolbar() {
+  const d = document.createElement('div'); d.className = 'tb';
+  [['Expand all', 'all'], ['Collapse all', 'none'], ['Default', 'default']].forEach(([t, mode]) => { const b = document.createElement('button'); b.textContent = t; b.onclick = () => { st.mode = mode; st.open = new Map(); renderPane(); }; d.appendChild(b); });
+  return d;
+}
+function asmNodes() {
+  let i = -1;
+  const mk = (n, isRoot) => {
+    const my = ++i; const kids = n.children.map(c => mk(c, false));
+    const isAsm = kids.length > 0;
+    return { key: 'a' + my, label: n.name, sub: n.via && n.via.name && n.via.name !== n.name ? n.via.name : '', icon: isRoot ? (isAsm ? 'product' : 'part') : (isAsm ? 'product' : 'instance'),
+      badge: isAsm ? String(countLeaves(n)) : '', title: 'product_definition #' + n.pd + (n.productId ? ' · ' + n.productId : ''), sel: !!(st.sel && st.sel.kind === 'asm' && st.sel.i === my), onclick: () => select({ kind: 'asm', i: my }), children: kids };
+  };
+  return st.asm.roots.map(r => mk(r, true));
+}
+function countLeaves(n) { return n.children.length ? n.children.reduce((s, c) => s + countLeaves(c), 0) : 1; }
+const KIND_ICON = { ply_laminate_table: 'composite', composite_assembly_table: 'composite', thickness_laminate_table: 'thickness', percentage_laminate_table: 'thickness', smeared_material: 'thickness' };
+function compNodes() {
+  return st.comp.tables.map((t, ti) => {
+    const cur = st.sel && st.sel.kind === 'comp' && st.sel.i === ti ? st.sel : null;
+    const plyNode = (p, pi) => ({ key: 't' + ti + 'p' + pi, label: p.name, icon: 'ply', angle: p.angle, badge: p.angle != null ? fmtA(p.angle) + '°' : (p.percent != null ? fnum(p.percent, 3) + ' %' : ''), badgeAcc: true,
+      sub: p.thickness != null ? fnum(p.thickness, 3) + ' ' + p.thicknessUnit : '', title: (p.material ? p.material + ' · ' : '') + p.kind, sel: !!(cur && cur.ply === pi), onclick: () => select({ kind: 'comp', i: ti, ply: pi }) });
+    const kids = [];
+    if (t.rosettes.length) kids.push({ key: 't' + ti + 'r', label: 'Rosettes', icon: 'folder', badge: String(t.rosettes.length), children: t.rosettes.map((r, ri) => ({ key: 't' + ti + 'r' + ri, label: r.name || '#' + r.id, sub: r.type.replace('_', ' '), icon: 'rosette', onclick: () => select({ kind: 'comp', i: ti }) })), onclick: () => select({ kind: 'comp', i: ti }) });
+    const mats = [...new Set(t.plies.map(p => p.material).filter(Boolean))];
+    if (mats.length) kids.push({ key: 't' + ti + 'm', label: 'Materials', icon: 'folder', badge: String(mats.length), children: mats.map((mt, k) => ({ key: 't' + ti + 'm' + k, label: mt, icon: 'material', badge: String(t.plies.filter(p => p.material === mt).length) + ' plies', onclick: () => select({ kind: 'comp', i: ti }) })), onclick: () => select({ kind: 'comp', i: ti }) });
+    const seqs = [...new Set(t.plies.map(p => p.seq).filter(Boolean))];
+    if (seqs.length) {
+      seqs.forEach(sq => { const ps = t.plies.map((p, pi) => [p, pi]).filter(([p]) => p.seq === sq); kids.push({ key: 't' + ti + 's' + sq, label: sq, icon: 'seq', badge: String(ps.length), children: ps.map(([p, pi]) => plyNode(p, pi)), onclick: () => select({ kind: 'comp', i: ti }) }); });
+      t.plies.map((p, pi) => [p, pi]).filter(([p]) => !p.seq).forEach(([p, pi]) => kids.push(plyNode(p, pi)));
+    } else t.plies.forEach((p, pi) => kids.push(plyNode(p, pi)));
+    return { key: 't' + ti, label: t.name, sub: labelKind(t), icon: t.isCoreSample ? 'core' : KIND_ICON[t.kind], badge: t.shorthand || (t.plies.length + ''), badgeAcc: !!t.shorthand, sel: !!(cur && cur.ply == null), onclick: () => select({ kind: 'comp', i: ti }), children: kids };
+  });
+}
+const fmtA = a => String(Math.round(a * 1e4) / 1e4);
+
+/* ---------------- left pane ---------------- */
+function renderPane() {
+  const p = $('pane'); const m = st.model; p.innerHTML = '';
+  if (!m) { p.innerHTML = '<p class="mute">No file loaded.</p>'; return; }
+  if (st.tab === 'asm') {
+    if (!st.asm.roots.length) { p.innerHTML = '<p class="mute">No assembly structure (next_assembly_usage_occurrence) found.</p>'; return; }
+    p.appendChild(treeToolbar()); const nav = document.createElement('div'); nav.className = 'nav'; nav.appendChild(drawTree(asmNodes(), 0)); p.appendChild(nav);
+    const nt = document.createElement('p'); nt.className = 'note'; nt.textContent = 'Composite structure (laminate tables, sequences, plies) is under Composites. Double-click a row to expand or collapse it.'; p.appendChild(nt);
+  } else if (st.tab === 'comp') {
+    const c = st.comp; let h = '<h3>Composite data</h3>';
+    if (!c.hasComposites) h += '<p class="mute">No AP242 composite entities (laminate tables, plies, rosettes…) found in this file.</p>';
+    else {
+      h += '<table class="cnt">' + Object.entries(c.counts).filter(([, v]) => v).map(([k, v]) => '<tr><td>' + esc(k) + '</td><td class="n">' + v + '</td></tr>').join('') + '</table>';
+      const rp = c.recPractices;
+      h += '<h3>CAx-IF identification</h3>' + (rp.length ? rp.map(x => '<div class="mono ok">' + esc(x) + '</div>').join('') : '<div class="warn">No “CAx-IF Rec.Pracs.---Composite Materials---…” string in FILE_DESCRIPTION.</div><button id="bAddId" style="margin-top:6px">Add RP identification string</button>');
+          }
+    const sum = document.createElement('div'); sum.innerHTML = h; sum.id = 'sum';
+    const add = sum.querySelector('#bAddId'); if (add) add.onclick = () => commit(() => m.addRecPracticeId('CAx-IF Rec.Pracs.---Composite Materials---4.3---2025-10-02'), 'Added identification string to FILE_DESCRIPTION');
+    if (c.tables.length) { const hd = document.createElement('h3'); hd.textContent = 'Laminate / zone tables'; p.appendChild(hd); p.appendChild(treeToolbar()); const nav = document.createElement('div'); nav.className = 'nav'; nav.appendChild(drawTree(compNodes(), 0)); p.appendChild(nav); }
+    p.appendChild(sum);
+  } else if (st.tab === 'ent') {
+    p.innerHTML = '<input id="q" placeholder="Search id, type or text (e.g. #123, NAUO, \'ply\')" style="width:100%;margin-bottom:6px"><div id="elist"></div>';
+    const q = $('q'); q.value = st.filter; q.oninput = () => { st.filter = q.value; st.limit = 300; fillEnts(); }; fillEnts();
+  } else {
+    p.innerHTML = '<h3>Header section</h3><textarea id="hdr" rows="14" spellcheck="false"></textarea><div style="margin-top:6px;display:flex;gap:6px"><button id="hApply" class="primary">Apply</button><button id="hCopy">Copy whole file</button></div><p class="note">FILE_DESCRIPTION, FILE_NAME, FILE_SCHEMA. Each statement ends with “;”.</p>';
+    $('hdr').value = m.headerText();
+    $('hApply').onclick = () => commit(() => m.setHeaderText($('hdr').value), 'Header updated');
+    $('hCopy').onclick = async () => { try { await navigator.clipboard.writeText(m.serialize()); setStatus('Copied the full STEP text to the clipboard', 'ok'); } catch (e) { setStatus('Clipboard unavailable here', 'warn'); } };
+  }
+}
+function labelKind(t) { return ({ ply_laminate_table: 'ply laminate', composite_assembly_table: 'composite assembly', thickness_laminate_table: 'thickness laminate', percentage_laminate_table: 'percentage laminate', smeared_material: 'smeared' })[t.kind] + (t.isCoreSample ? ' · core sample' : ''); }
+function fillEnts() {
+  const m = st.model, box = $('elist'); if (!box) return; const f = st.filter.trim(); const fl = f.toLowerCase(); const res = [];
+  const idq = /^#?(\d+)$/.exec(f);
+  for (const id of m.order) {
+    const e = m.ent(id); if (!e) continue;
+    if (!f || (idq ? id === +idq[1] : (m.typeLabel(id).toLowerCase().includes(fl) || e.rhs.toLowerCase().includes(fl)))) { res.push(id); if (res.length > st.limit) break; }
+  }
+  box.innerHTML = '';
+  res.slice(0, st.limit).forEach(id => {
+    const d = document.createElement('div'); d.className = 'row mono' + (st.sel && st.sel.kind === 'ent' && st.sel.id === id ? ' sel' : '');
+    d.textContent = '#' + id + ' ' + m.typeLabel(id); d.title = m.ent(id).rhs.slice(0, 300); d.onclick = () => select({ kind: 'ent', id }); box.appendChild(d);
+  });
+  if (res.length > st.limit) { const b = document.createElement('button'); b.textContent = 'Show more'; b.onclick = () => { st.limit += 500; fillEnts(); }; box.appendChild(b); }
+  if (!res.length) box.innerHTML = '<p class="mute">No matches.</p>';
+}
+
+
+/* ---------------- ply table dock ---------------- */
+function plyRows(t) {
+  let z = 0; const unit = t.sumThicknessUnit && t.sumThicknessUnit !== 'mixed units' ? t.sumThicknessUnit : '';
+  return t.plies.map((p, i) => {
+    const z0 = z; if (p.thickness != null) z += p.thickness;
+    return { i, idx: p.index, seq: p.seq || '', name: p.name, kind: p.kind, angle: p.angle, percent: p.percent, rosette: p.rosette ? p.rosette.name : '', rosetteType: p.rosette ? p.rosette.type : '', material: p.material || '', t: p.thickness, tu: p.thicknessUnit, z0: p.thickness != null ? z0 : null, z1: p.thickness != null ? z : null, shape: (p.shapes || []).filter(x => /ply shape/i.test(x)).join(', '), pd: p.pd };
+  });
+}
+function angleSummary(t) {
+  const n = t.orientations.length; if (!n) return '';
+  const m = new Map(); t.orientations.forEach(a => { const k = fmtA(a); m.set(k, (m.get(k) || 0) + 1); });
+  return [...m.entries()].sort((a, b) => parseFloat(a[0]) - parseFloat(b[0])).map(([k, c]) => '<span class="chip2">' + esc(k) + '° × ' + c + ' <span class="mute">(' + Math.round(c / n * 1000) / 10 + ' %)</span></span>').join('');
+}
+function plyCsv(t) {
+  const rows = plyRows(t); const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+  const head = ['#', 'Sequence', 'Ply', 'Type', 'Angle (deg)', 'Percent', 'Rosette', 'Rosette type', 'Material', 'Thickness', 'Unit', 'Z from', 'Z to', 'Ply shape'];
+  return [head.map(q).join(',')].concat(rows.map(r => [r.idx, r.seq, r.name, r.kind, r.angle == null ? '' : fmtA(r.angle), r.percent == null ? '' : r.percent, r.rosette, r.rosetteType, r.material, r.t == null ? '' : r.t, r.tu, r.z0 == null ? '' : fnum(r.z0, 5), r.z1 == null ? '' : fnum(r.z1, 5), r.shape].map(q).join(','))).join('\n');
+}
+function renderPlyDock() {
+  const dock = $('plydock'); const s = st.sel;
+  if (!st.model || !s || s.kind !== 'comp' || st.dockHidden) { dock.hidden = true; return; }
+  const t = st.comp.tables[s.i]; if (!t) { dock.hidden = true; return; }
+  const keep = dock.scrollTop; dock.hidden = false;
+  const rows = plyRows(t); const uniKind = new Set(rows.map(r => r.kind)).size === 1; const hasAngle = rows.some(r => r.angle != null), hasPct = rows.some(r => r.percent != null), hasT = rows.some(r => r.t != null), hasShape = rows.some(r => r.shape), hasSeq = rows.some(r => r.seq), hasRos = rows.some(r => r.rosette), hasMat = rows.some(r => r.material);
+  let h = '<div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin-bottom:4px"><b style="font-size:14px">Ply table · ' + esc(t.name) + '</b><span class="pill">' + esc(labelKind(t)) + '</span>' +
+    (t.shorthand ? '<span class="mono" style="font-size:14px;font-weight:650">' + esc(t.shorthand) + '</span>' : '') +
+    '<span class="mute">' + rows.length + ' constituent' + (rows.length === 1 ? '' : 's') + (t.sumThickness != null ? ' · Σ t = ' + fnum(t.sumThickness, 4) + ' ' + esc(t.sumThicknessUnit) : '') + '</span><span style="flex:1"></span>' +
+    '<button id="dCsv">Copy CSV</button><button id="dHide">Hide</button></div>';
+  if (hasAngle) h += '<div style="margin-bottom:6px"><span class="mute">Angle split: </span>' + angleSummary(t) + '</div>';
+  h += '<table class="ptab"><thead><tr><th class="n">#</th>' + (hasSeq ? '<th>Sequence</th>' : '') + '<th>Ply</th>' + (uniKind ? '' : '<th>Type</th>') + (hasAngle ? '<th class="n">Angle °</th>' : '') + (hasPct ? '<th class="n">Percent</th>' : '') + (hasRos ? '<th>Rosette</th>' : '') + (hasMat ? '<th>Material</th>' : '') + (hasT ? '<th class="n">Thickness</th><th class="n">Z from → to</th>' : '') + (hasShape ? '<th>Ply shape</th>' : '') + '<th>Entity</th></tr></thead><tbody>' +
+    rows.map(r => '<tr data-ply="' + r.i + '"' + (s.ply === r.i ? ' class="sel"' : '') + '><td class="n">' + r.idx + '</td>' + (hasSeq ? '<td>' + esc(r.seq) + '</td>' : '') +
+      '<td' + (r.kind === 'ply' && !/^P-\d\d-/.test(r.name) ? ' class="warn" title="Does not match the P-xx-orientation naming convention"' : '') + '>' + esc(r.name) + '</td>' + (uniKind ? '' : '<td>' + esc(r.kind.replace('_', ' ')) + '</td>') +
+      (hasAngle ? '<td class="n" style="white-space:nowrap"><b>' + (r.angle == null ? '' : fmtA(r.angle)) + '</b> ' + (r.angle == null ? '' : icon('ply', r.angle)) + '</td>' : '') + (hasPct ? '<td class="n">' + (r.percent == null ? '' : fnum(r.percent, 4)) + '</td>' : '') +
+      (hasRos ? '<td title="' + esc(r.rosetteType) + '">' + esc(r.rosette) + '</td>' : '') + (hasMat ? '<td>' + esc(r.material) + '</td>' : '') +
+      (hasT ? '<td class="n">' + (r.t == null ? '' : fnum(r.t, 4) + ' ' + esc(r.tu)) + '</td><td class="n mute">' + (r.z0 == null ? '' : fnum(r.z0, 4) + ' → ' + fnum(r.z1, 4)) + '</td>' : '') + (hasShape ? '<td>' + esc(r.shape) + '</td>' : '') +
+      '<td class="chips"><a data-go="' + r.pd + '">#' + r.pd + '</a></td></tr>').join('') + '</tbody></table>';
+  dock.innerHTML = h; wireGo(dock);
+  dock.querySelectorAll('tr[data-ply]').forEach(tr => tr.onclick = ev => { if (ev.target.closest('a')) return; const pi = +tr.dataset.ply; select({ kind: 'comp', i: s.i, ply: s.ply === pi ? null : pi }); });
+  $('dHide').onclick = () => { st.dockHidden = true; renderPlyDock(); };
+  $('dCsv').onclick = async () => { try { await navigator.clipboard.writeText(plyCsv(t)); setStatus('Ply table copied as CSV (paste into Excel)', 'ok'); } catch (e) { setStatus('Clipboard unavailable in this view', 'warn'); } };
+  dock.scrollTop = keep;
+}
+
+/* ---------------- inspector ---------------- */
+function select(s) { if (s && s.kind === 'comp' && !st.sel || (st.sel && st.sel.kind !== 'comp' && s.kind === 'comp')) st.dockHidden = false; st.sel = s; renderPane(); renderInspector(); applyHilite(); }
+function gotoEnt(id) { if (!st.model.has(id)) { setStatus('#' + id + ' does not exist', 'err'); return; } setTab('ent'); select({ kind: 'ent', id }); }
+function chips(ids) { return ids.slice(0, 40).map(i => '<a data-go="' + i + '">#' + i + '</a>').join('') + (ids.length > 40 ? ' <span class="mute">+' + (ids.length - 40) + ' more</span>' : ''); }
+function wireGo(root) { root.querySelectorAll('[data-go]').forEach(a => a.onclick = () => gotoEnt(+a.dataset.go)); }
+const fnum = (v, d = 6) => String(Math.round(v * 10 ** d) / 10 ** d);
+
+function renderInspector() {
+  renderPlyDock();
+  const el = $('insp'); const s = st.sel; const m = st.model;
+  if (!m || !s) { el.innerHTML = '<p class="mute">' + (m ? 'Select an item in the tree, the composites list or the entity list.' : 'Open a STEP file to begin.') + '</p>'; return; }
+  if (s.kind === 'asm') return inspAsm(el, s);
+  if (s.kind === 'comp') return inspComp(el, s);
+  if (s.kind === 'ent') return inspEnt(el, s);
+  if (s.kind === 'val') {
+    const r = s.r; el.innerHTML = '<h3>Validation</h3><p>' + r.parsed.toLocaleString() + ' of ' + r.total.toLocaleString() + ' entities parsed.</p>' +
+      (r.problems.length ? '<table><tr><th>#</th><th>Level</th><th>Message</th></tr>' + r.problems.slice(0, 300).map(p => '<tr><td>' + (p.id ? '<span class="chips"><a data-go="' + p.id + '">#' + p.id + '</a></span>' : '') + '</td><td class="' + (p.level === 'error' ? 'err' : 'warn') + '">' + p.level + '</td><td style="white-space:normal">' + esc(p.msg) + '</td></tr>').join('') + '</table>' : '<p class="ok">No syntax errors or dangling references.</p>');
+    wireGo(el);
+  }
+}
+
+function inspAsm(el, s) {
+  const m = st.model, n = flatAsm()[s.i]; if (!n) { el.innerHTML = ''; return; }
+  const v = n.via;
+  const prod = n.product ? m.args(n.product, 'PRODUCT') : null;
+  let h = '<h3>Product</h3><div class="grid2"><label>Id</label><input id="pId"><label>Name</label><input id="pName"><label>Description</label><input id="pDesc"></div><div style="margin-top:6px"><button id="pApply" class="primary">Apply</button></div>';
+  h += '<p class="note">product_definition <span class="chips"><a data-go="' + n.pd + '">#' + n.pd + '</a></span>' + (n.product ? ' product <span class="chips"><a data-go="' + n.product + '">#' + n.product + '</a></span>' : '') + (v ? ' usage <span class="chips"><a data-go="' + v.nauo + '">#' + v.nauo + '</a></span>' : '') + '</p>';
+  if (v) {
+    h += '<h3>Placement in parent</h3>';
+    if (v.placement) {
+      const e = v.euler, l = v.placement.loc;
+      h += '<div class="grid3"><label>X<input id="tx" value="' + fnum(l[0]) + '"></label><label>Y<input id="ty" value="' + fnum(l[1]) + '"></label><label>Z<input id="tz" value="' + fnum(l[2]) + '"></label>' +
+        '<label>Rot X°<input id="rx" value="' + fnum(e.rx) + '"></label><label>Rot Y°<input id="ry" value="' + fnum(e.ry) + '"></label><label>Rot Z°<input id="rz" value="' + fnum(e.rz) + '"></label></div>' +
+        '<div style="margin-top:6px"><button id="tApply" class="primary">Apply placement</button></div>' +
+        '<p class="note">Edits item 2 of the item_defined_transformation (#' + v.idt + ') using new, unshared entities, so other instances keep their placement. Rotation order: X, then Y, then Z (extrinsic).</p>';
+    } else h += '<p class="note warn">' + (v.inlineTransform ? 'Transformation is inline; edit it in the Entities tab.' : 'No placement (context_dependent_shape_representation) found for this instance.') + '</p>';
+  }
+  el.innerHTML = h; wireGo(el);
+  if (prod) { $('pId').value = dec(prod[0].v || ''); $('pName').value = dec(prod[1].v || ''); $('pDesc').value = prod[2] ? dec(prod[2].v || '') : ''; } else ['pId', 'pName', 'pDesc'].forEach(i => $(i).disabled = true);
+  $('pApply').onclick = () => commit(() => SC.setProductFields(m, n.product, { id: $('pId').value.replace(/'/g, "''"), name: $('pName').value.replace(/'/g, "''"), desc: $('pDesc').value.replace(/'/g, "''") }), 'Product updated');
+  const ta = $('tApply'); if (ta) ta.onclick = () => {
+    const g = i => parseFloat($(i).value); const t = { x: g('tx'), y: g('ty'), z: g('tz'), rx: g('rx'), ry: g('ry'), rz: g('rz') };
+    if (Object.values(t).some(isNaN)) { setStatus('Enter numbers in all six fields', 'err'); return; }
+    commit(() => SC.setInstanceTransform(m, v.nauo, t), 'Placement updated');
+  };
+}
+
+function inspComp(el, s) {
+  const t = st.comp.tables[s.i]; if (!t) { el.innerHTML = ''; return; }
+  const fmt = v => fnum(v, 4);
+  let h = '<h3>' + esc(t.name) + ' <span class="pill">' + esc(labelKind(t)) + '</span></h3>';
+  if (t.kind === 'percentage_laminate_table') {
+    h += '<p>Percentage plies; volume percent total <b class="' + (Math.abs(t.percentTotal - 100) < 0.01 || Math.abs(t.percentTotal - 1) < 1e-6 ? 'ok' : 'warn') + '">' + fmt(t.percentTotal) + '</b> (shall add to 100 %).</p>';
+  } else {
+    h += '<h3>Orientations (stacking order, ' + t.orientations.length + ' plies)</h3><div class="mono" style="word-break:break-all">' + (t.orientations.length ? t.orientations.map(fmt).join(' / ') : '<span class="mute">no ply angles found</span>') + '</div>';
+    h += '<h3>Laminate shorthand</h3><div class="big">' + esc(t.shorthand || '—') + '</div><p class="note">Comma separated; <b>s</b> = symmetric about the mid-plane, number = repeats, overbar = centre ply of an odd symmetric stack. Stack read bottom→top in sequence order.</p>';
+  }
+  if (t.sumThickness != null) h += '<p>Σ ply thickness: <b>' + fmt(t.sumThickness) + ' ' + esc(t.sumThicknessUnit) + '</b>' + (t.totalThickness != null ? ' · declared total ' + fmt(t.totalThickness) + ' ' + esc(t.totalThicknessUnit) : '') + '</p>';
+  if (t.isCoreSample) h += '<p class="ok">point_zone_shape present, so this is a core sample (RP 3.1.1.7).</p>';
+  else if (t.zones.length) h += '<p class="mute">Zone shape: ' + esc(t.zones.join(', ').toLowerCase()) + '</p>';
+  if (t.rosettes.length) h += '<h3>Rosettes</h3>' + t.rosettes.map(r => '<div><span class="chips"><a data-go="' + r.id + '">#' + r.id + '</a></span>' + esc(r.name) + ' <span class="mute">' + esc(r.type) + '</span></div>').join('');
+  const p = s.ply != null ? t.plies[s.ply] : null;
+  if (p) {
+    h += '<h3>Selected ply</h3><div class="grid2"><span class="mute">Name</span><b>' + esc(p.name) + '</b><span class="mute">Position</span><span>' + p.index + ' of ' + t.plies.length + (p.seq ? ' · ' + esc(p.seq) : '') + '</span>' +
+      '<span class="mute">Type</span><span>' + esc(p.kind) + '</span>' + (p.angle != null ? '<span class="mute">Angle</span><span>' + fmt(p.angle) + '° <span class="mute">(' + esc(p.angleRaw) + ')</span></span>' : '') +
+      (p.rosette ? '<span class="mute">Rosette</span><span>' + esc(p.rosette.name) + ' <span class="mute">' + esc(p.rosette.type) + '</span></span>' : '') + (p.material ? '<span class="mute">Material</span><span>' + esc(p.material) + '</span>' : '') +
+      (p.thickness != null ? '<span class="mute">Thickness</span><span>' + fmt(p.thickness) + ' ' + esc(p.thicknessUnit) + '</span>' : '') + '<span class="mute">Entity</span><span class="chips"><a data-go="' + p.pd + '">#' + p.pd + '</a></span></div>';
+  } else h += '<p class="note">The ply table is shown under the 3D view. Click a row there (or a ply in the tree) to highlight its geometry.</p>';
+  h += '<p class="note">Reads CAx-IF Composite Materials RP V4.2–V4.4 (also the older AP209 *_definition names). <span class="chips"><a data-go="' + t.pd + '">Open table entity #' + t.pd + '</a></span></p>';
+  el.innerHTML = h; wireGo(el);
+}
+
+function inspEnt(el, s) {
+  const m = st.model, e = m.ent(s.id); if (!e) { el.innerHTML = '<p class="mute">Entity not found.</p>'; return; }
+  const refs = [...new Set(m.refs(s.id))], by = m.referencedBy(s.id);
+  el.innerHTML = '<h3>#' + s.id + ' · ' + esc(m.typeLabel(s.id)) + '</h3><textarea id="eRhs" rows="9" spellcheck="false"></textarea><div id="eErr" class="err" style="min-height:18px"></div>' +
+    '<div style="display:flex;gap:6px;flex-wrap:wrap"><button id="eApply" class="primary">Apply</button><button id="eReset">Revert</button><button id="eDel">Delete</button></div>' +
+    '<h3>References (' + refs.length + ')</h3><div class="chips">' + (chips(refs) || '<span class="mute">none</span>') + '</div>' +
+    '<h3>Referenced by (' + by.length + ')</h3><div class="chips">' + (chips(by) || '<span class="mute">none</span>') + '</div>' +
+    '<p class="note">Body only, e.g. PRODUCT(\'id\',\'name\',\'\',(#3)). Complex instances use (A(…)B(…)).</p>';
+  $('eRhs').value = e.rhs; wireGo(el);
+  const ta = $('eRhs'); ta.addEventListener('input', () => { try { SC.parseBody(ta.value); $('eErr').textContent = ''; ta.classList.remove('bad'); } catch (x) { $('eErr').textContent = x.message; ta.classList.add('bad'); } });
+  $('eApply').onclick = () => commit(() => m.setRhs(s.id, ta.value), '#' + s.id + ' updated');
+  $('eReset').onclick = () => { ta.value = e.rhs; $('eErr').textContent = ''; ta.classList.remove('bad'); };
+  let armed = false;
+  $('eDel').onclick = () => {
+    const n = by.length;
+    if (n && !armed) { armed = true; $('eDel').textContent = 'Confirm: breaks ' + n + ' reference' + (n > 1 ? 's' : ''); $('eDel').classList.add('bad'); return; }
+    commit(() => { m.remove(s.id); st.sel = null; }, '#' + s.id + ' deleted');
+  };
+}
+
+/* ---------------- boot ---------------- */
+getOcct();
+</script>
+</body>
+</html>

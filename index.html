@@ -23,7 +23,8 @@ textarea{font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;width:100%;resize:v
 .bar h1{font-size:14px;margin:0 8px 0 0;font-weight:650}
 .bar .sp{flex:1}
 .pill{font-size:11px;padding:1px 7px;border-radius:99px;background:var(--acc2);color:var(--acc)}
-#main{flex:1;display:grid;grid-template-columns:minmax(240px,300px) 1fr minmax(300px,380px);min-height:0}
+#main{flex:1;display:grid;grid-template-columns:var(--leftw,300px) minmax(0,1fr) minmax(300px,380px);min-height:0}
+#left{position:relative}#lsplit{position:absolute;top:0;right:-3px;width:6px;height:100%;cursor:col-resize;z-index:5}#lsplit:hover,#lsplit.drag{background:var(--acc2)}
 @media (max-width:900px){#main{grid-template-columns:1fr;grid-auto-rows:minmax(300px,auto);overflow:auto}}
 .col{background:var(--panel);display:flex;flex-direction:column;min-height:0;min-width:0}
 #left{border-right:1px solid var(--line)}#right{border-left:1px solid var(--line)}
@@ -34,9 +35,9 @@ textarea{font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;width:100%;resize:v
 #view{background:var(--view);min-height:260px}
 #v3d{position:relative;flex:1;min-height:140px;background:var(--view)}
 #v3d canvas{display:block;width:100%;height:100%}
-#plydock{flex:none;height:48%;min-height:170px;border-top:2px solid var(--line);overflow:auto;background:var(--panel);padding:8px 10px}
+#plydock{border:1px solid var(--line);border-radius:8px;overflow:auto;background:var(--panel);padding:8px 10px;margin-bottom:10px;max-height:60vh}
 #plydock[hidden]{display:none}
-.ptab td,.ptab th{padding:3px 6px}.ptab th{z-index:1}.ptab tr[data-ply]{cursor:pointer}.ptab tr[data-ply]:hover td{background:var(--acc2)}
+.ptab td,.ptab th{padding:3px 6px;white-space:nowrap}.ptab{font-size:12.5px}.ptab th{z-index:1}.ptab tr[data-ply]{cursor:pointer}.ptab tr[data-ply]:hover td{background:var(--acc2)}
 .scope button{padding:2px 8px;font-size:12px}.scope button.on{background:var(--acc);color:#fff;border-color:var(--acc)}.ptab tr.grp td{background:var(--acc2);position:sticky;top:0}.ptab tr.grp{cursor:pointer}#plydock:focus{outline:none}
 .ptab tr.xh td{background:rgba(217,72,15,.16);box-shadow:inset 3px 0 0 #d9480f}a.xl{cursor:pointer;color:var(--acc);text-decoration:underline dotted}
 .ptab svg.ic{width:18px;height:18px;vertical-align:middle}
@@ -105,8 +106,9 @@ td.n,th.n{text-align:right}
   <div class="col" id="left">
     <div class="tabs" id="tabs"><button data-t="asm" class="on">Assembly</button><button data-t="comp">Composites</button><button data-t="ent">Entities</button><button data-t="hdr">Header</button></div>
     <div class="pane" id="pane"></div>
+    <div id="lsplit" title="Drag to resize"></div>
   </div>
-  <div class="col" id="view"><div id="v3d"><div id="vmsg">Open a STEP file or load the sample. Drag &amp; drop works too.</div><div id="vtools"><button id="bFit">Fit</button><button id="bWire">Wire</button></div></div><div id="plydock" hidden></div></div>
+  <div class="col" id="view"><div id="v3d"><div id="vmsg">Open a STEP file or load the sample. Drag &amp; drop works too.</div><div id="vtools"><button id="bFit">Fit</button><button id="bWire">Wire</button></div></div></div>
   <div class="col" id="right"><div class="pane" id="insp"><p class="mute">Select an item in the tree, the composites list or the entity list.</p></div></div>
 </div>
 <div id="status"><span id="stat1">Ready</span><span id="stat2"></span></div>
@@ -195,6 +197,7 @@ function setCurveHighlight(isOn, rosOn) {
     o.renderOrder = on ? 2 : 0;
   });
 }
+const dockEl = document.createElement('div'); dockEl.id = 'plydock'; dockEl.hidden = true;
 let occtP = null, render3dTimer = 0, renderSeq = 0, occtWhy = '';
 /* The engine's .wasm is normally fetched from the CDN, but artifact pages may not fetch other hosts.
    So: try bytes cached in IndexedDB, then the CDN fetch, then ask for the file (occt-import-js.wasm). */
@@ -211,6 +214,7 @@ function getOcct() {
   if (occtP) return occtP;
   occtP = (async () => {
     if (typeof window.occtimportjs !== 'function') { occtWhy = 'script'; return null; }
+    if (window.__OCCT_WASM_B64) { try { const bin = atob(window.__OCCT_WASM_B64); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return await startOcct(u.buffer); } catch (e) { /* fall through */ } }
     const cached = await idb.get('occt-wasm');
     if (cached) { try { return await startOcct(cached); } catch (e) { /* fall through */ } }
     try { return await startOcct(null); } catch (e) { occtWhy = 'wasm'; return null; }
@@ -400,7 +404,13 @@ function refresh(resetTab) {
   if (resetTab) setTab(st.comp.hasComposites && !st.asm.roots.length ? 'comp' : 'asm'); else renderPane();
   renderInspector();
 }
-function setTab(t) { if (t === 'comp' && st.tab !== 'comp') st.dockHidden = false; st.tab = t; [...$('tabs').children].forEach(b => b.classList.toggle('on', b.dataset.t === t)); renderPane(); renderPlyDock(); }
+function setLeft(px) { $('main').style.setProperty('--leftw', Math.round(px) + 'px'); }
+function setTab(t) { if (t === 'comp' && st.tab !== 'comp') st.dockHidden = false; st.tab = t; setLeft(st.leftUser || (t === 'comp' ? 700 : 300)); [...$('tabs').children].forEach(b => b.classList.toggle('on', b.dataset.t === t)); renderPane(); }
+(() => { const sp = $('lsplit'); let on = false;
+  sp.onpointerdown = e => { on = true; sp.setPointerCapture(e.pointerId); sp.classList.add('drag'); };
+  sp.onpointermove = e => { if (!on) return; const x = Math.min(innerWidth * 0.7, Math.max(240, e.clientX - $('left').getBoundingClientRect().left)); st.leftUser = x; setLeft(x); };
+  sp.onpointerup = () => { on = false; sp.classList.remove('drag'); window.dispatchEvent(new Event('resize')); };
+})();
 $('tabs').onclick = e => { if (e.target.dataset.t) setTab(e.target.dataset.t); };
 
 
@@ -504,13 +514,14 @@ const fmtA = a => String(Math.round(a * 1e4) / 1e4);
 
 /* ---------------- left pane ---------------- */
 function renderPane() {
-  const p = $('pane'); const m = st.model; p.innerHTML = '';
+  const p = $('pane'); const m = st.model; const ps = p.scrollTop, sameTab = p.dataset.tab === st.tab; st.ds = dockEl.scrollTop; p.dataset.tab = st.tab; p.innerHTML = '';
   if (!m) { p.innerHTML = '<p class="mute">No file loaded.</p>'; return; }
   if (st.tab === 'asm') {
     if (!st.asm.roots.length) { p.innerHTML = '<p class="mute">No assembly structure (next_assembly_usage_occurrence) found.</p>'; return; }
     p.appendChild(treeToolbar()); const nav = document.createElement('div'); nav.className = 'nav'; nav.appendChild(drawTree(asmNodes(), 0)); p.appendChild(nav);
     const nt = document.createElement('p'); nt.className = 'note'; nt.textContent = 'Composite structure (laminate tables, sequences, plies) is under Composites. Double-click a row to expand or collapse it.'; p.appendChild(nt);
   } else if (st.tab === 'comp') {
+    p.appendChild(dockEl);
     const c = st.comp; let h = '<h3>Composite data</h3>';
     if (!c.hasComposites) h += '<p class="mute">No AP242 composite entities (laminate tables, plies, rosettes…) found in this file.</p>';
     else {
@@ -525,7 +536,7 @@ function renderPane() {
     if (c.notes && c.notes.length && !c.tables.length) { const nb = document.createElement('div'); nb.className = 'note warn'; nb.style.cssText = 'padding:6px 8px;border:1px solid var(--warn);border-radius:6px;margin-bottom:6px'; nb.innerHTML = c.notes.map(x => '<div>' + esc(x) + '</div>').join(''); p.appendChild(nb); }
     if (c.rosettes.length) { const hd = document.createElement('h3'); hd.textContent = 'Rosettes (' + c.rosettes.length + ')'; p.appendChild(hd); const nav = document.createElement('div'); nav.className = 'nav'; nav.appendChild(drawTree(rosNodes(), 0)); p.appendChild(nav); }
     if (st.geo && st.geo.curves.length) { const hd = document.createElement('h3'); hd.textContent = 'Wireframe geometry (' + st.geo.curves.length + ' curves)'; p.appendChild(hd); p.appendChild(treeToolbar()); const nav = document.createElement('div'); nav.className = 'nav'; nav.appendChild(drawTree(geoNodes(), 0)); p.appendChild(nav); }
-    p.appendChild(sum);
+    p.appendChild(sum); renderPlyDock(); if (sameTab) p.scrollTop = ps;
   } else if (st.tab === 'ent') {
     p.innerHTML = '<input id="q" placeholder="Search id, type or text (e.g. #123, NAUO, \'ply\')" style="width:100%;margin-bottom:6px"><div id="elist"></div>';
     const q = $('q'); q.value = st.filter; q.oninput = () => { st.filter = q.value; st.limit = 300; fillEnts(); }; fillEnts();
@@ -574,18 +585,18 @@ function plyCsv(rows, withTable) {
   return [head.map(q).join(',')].concat(rows.map(r => (withTable ? [r.table] : []).concat([r.idx, r.seq, r.name, r.kind, r.angle == null ? '' : fmtA(r.angle), r.percent == null ? '' : r.percent, r.rosette, r.rosetteType, r.material, r.t == null ? '' : r.t, r.tu, r.z0 == null ? '' : fnum(r.z0, 5), r.z1 == null ? '' : fnum(r.z1, 5), r.shape]).map(q).join(','))).join('\n');
 }
 function renderPlyDock() {
-  const dock = $('plydock'); const s = st.sel;
+  const dock = dockEl; const s = st.sel;
   const tables = st.model && st.comp ? st.comp.tables : [];
-  const active = st.model && tables.length && !st.dockHidden && (st.tab === 'comp' || (s && s.kind === 'comp'));
+  const active = st.model && tables.length && !st.dockHidden && st.tab === 'comp';
   if (!active) { dock.hidden = true; return; }
   const scope = dockScope(); const all = scope === 'all';
-  const keep = dock.scrollTop; dock.hidden = false;
+  const keep = st.ds != null ? st.ds : dock.scrollTop; st.ds = null; dock.hidden = false;
   const list = all ? tables.map((t, ti) => [t, ti]) : [[tables[scope], scope]];
   const rows = list.flatMap(([t, ti]) => plyRows(t, ti));
   const nCore = rows.filter(r => r.kind !== 'ply').length;
   const uniKind = new Set(rows.map(r => r.kind)).size === 1; const hasAngle = rows.some(r => r.angle != null), hasPct = rows.some(r => r.percent != null), hasT = rows.some(r => r.t != null), hasShape = rows.some(r => r.shape), hasSeq = rows.some(r => r.seq), hasRos = rows.some(r => r.rosette), hasMat = rows.some(r => r.material);
   const conv = rows.some(r => /^P-\d\d-/.test(r.name));
-  const cols = (all ? 1 : 0) + 1 + (hasSeq ? 1 : 0) + 1 + (uniKind ? 0 : 1) + (hasAngle ? 1 : 0) + (hasPct ? 1 : 0) + (hasRos ? 1 : 0) + (hasMat ? 1 : 0) + (hasT ? 2 : 0) + (hasShape ? 1 : 0) + 1;
+  const cols = (all ? 1 : 0) + 1 + (hasSeq ? 1 : 0) + 1 + (uniKind ? 0 : 1) + (hasAngle ? 1 : 0) + (hasPct ? 1 : 0) + (hasRos ? 1 : 0) + (hasMat ? 1 : 0) + (hasT ? 1 : 0) + (hasShape ? 1 : 0) + 1;
   const sel = r => !!(s && s.kind === 'comp' && s.i === r.ti && s.ply === r.i);
   let xh = null; if (s && (s.kind === 'curve' || s.kind === 'cgrp') && st.geo) { const cids = s.kind === 'curve' ? [s.id] : (st.geo.groups.find(g => g.name === s.name) || { curves: [] }).curves.map(c => c.id); xh = new Set(); cids.forEach(id => (st.curveUse.get(id) || []).forEach(u => xh.add(u.ti + ':' + u.pi))); }
   const scopeBar = '<div class="scope" style="display:flex;gap:4px;flex-wrap:wrap;margin:2px 0 6px"><button data-scope="all" class="' + (all ? 'on' : '') + '">All plies (' + tables.reduce((n, t) => n + t.plies.length, 0) + ')</button>' +
@@ -593,14 +604,14 @@ function renderPlyDock() {
   let h = '<div style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap;margin-bottom:2px"><b style="font-size:14px">Ply table · ' + (all ? 'all tables' : esc(tables[scope].name)) + '</b>' +
     (all ? '' : '<span class="pill">' + esc(labelKind(tables[scope])) + '</span>' + (tables[scope].shorthand ? '<span class="mono" style="font-size:14px;font-weight:650">' + esc(tables[scope].shorthand) + '</span>' : '')) +
     '<span class="mute">' + rows.length + ' constituent' + (rows.length === 1 ? '' : 's') + (nCore ? ' (' + nCore + ' non-ply)' : '') + (!all && tables[scope].sumThickness != null ? ' · Σ t = ' + fnum(tables[scope].sumThickness, 4) + ' ' + esc(tables[scope].sumThicknessUnit) : '') + ' · ↑↓ to browse</span><span style="flex:1"></span>' +
-    '<button id="dCsv">Copy CSV</button><button id="dHide">Hide</button></div>' + scopeBar;
+    '<button id="dCsv">Copy CSV</button></div>' + scopeBar;
   if (hasAngle) h += '<div style="margin-bottom:6px"><span class="mute">Angle split: </span>' + angleChips(rows.filter(r => r.angle != null).map(r => r.angle)) + '</div>';
-  const head = '<tr><th class="n">#</th>' + (hasSeq ? '<th>Sequence</th>' : '') + '<th>Ply</th>' + (uniKind ? '' : '<th>Type</th>') + (hasAngle ? '<th class="n">Angle °</th>' : '') + (hasPct ? '<th class="n">Percent</th>' : '') + (hasRos ? '<th>Rosette</th>' : '') + (hasMat ? '<th>Material</th>' : '') + (hasT ? '<th class="n">Thickness</th><th class="n">Z from → to</th>' : '') + (hasShape ? '<th>Ply shape</th>' : '') + '<th>Entity</th></tr>';
+  const head = '<tr><th class="n">#</th>' + (hasSeq ? '<th>Sequence</th>' : '') + '<th>Ply</th>' + (uniKind ? '' : '<th>Type</th>') + (hasAngle ? '<th class="n">Angle °</th>' : '') + (hasPct ? '<th class="n">Percent</th>' : '') + (hasRos ? '<th>Rosette</th>' : '') + (hasMat ? '<th>Material</th>' : '') + (hasT ? '<th class="n">Thickness</th>' : '') + (hasShape ? '<th>Ply shape</th>' : '') + '<th>Entity</th></tr>';
   const rowHtml = r => '<tr data-ti="' + r.ti + '" data-ply="' + r.i + '"' + (sel(r) ? ' class="sel"' : (xh && xh.has(r.ti + ':' + r.i) ? ' class="xh"' : '')) + '><td class="n">' + r.idx + '</td>' + (hasSeq ? '<td>' + esc(r.seq) + '</td>' : '') +
     '<td' + (conv && r.kind === 'ply' && !/^P-\d\d-/.test(r.name) ? ' class="warn" title="Does not match the P-xx-orientation naming convention"' : '') + '>' + esc(r.name) + '</td>' + (uniKind ? '' : '<td>' + esc(r.kind.replace(/_/g, ' ')) + '</td>') +
     (hasAngle ? '<td class="n" style="white-space:nowrap"><b>' + (r.angle == null ? '' : fmtA(r.angle)) + '</b> ' + (r.angle == null ? '' : icon('ply', r.angle)) + '</td>' : '') + (hasPct ? '<td class="n">' + (r.percent == null ? '' : fnum(r.percent, 4)) + '</td>' : '') +
     (hasRos ? '<td title="' + esc(r.rosetteType) + '">' + esc(r.rosette) + '</td>' : '') + (hasMat ? '<td>' + esc(r.material) + '</td>' : '') +
-    (hasT ? '<td class="n">' + (r.t == null ? '' : fnum(r.t, 4) + ' ' + esc(r.tu)) + '</td><td class="n mute">' + (r.z0 == null ? '' : fnum(r.z0, 4) + ' → ' + fnum(r.z1, 4)) + '</td>' : '') + (hasShape ? '<td>' + esc(r.shape) + '</td>' : '') +
+    (hasT ? '<td class="n" title="' + (r.z0 == null ? '' : 'Z ' + fnum(r.z0, 4) + ' → ' + fnum(r.z1, 4) + ' ' + esc(r.tu)) + '">' + (r.t == null ? '' : fnum(r.t, 4) + ' ' + esc(r.tu)) + '</td>' : '') + (hasShape ? '<td>' + esc(r.shape) + '</td>' : '') +
     '<td class="chips"><a data-go="' + r.pd + '">#' + r.pd + '</a></td></tr>';
   let body = '';
   list.forEach(([t, ti]) => {
@@ -613,13 +624,12 @@ function renderPlyDock() {
   dock.querySelectorAll('[data-scope]').forEach(b => b.onclick = () => { st.dockScope = b.dataset.scope === 'all' ? 'all' : +b.dataset.scope; if (st.dockScope !== 'all') select({ kind: 'comp', i: st.dockScope }); else { st.sel = null; renderPane(); renderInspector(); applyHilite(); } });
   dock.querySelectorAll('tr[data-ply]').forEach(tr => tr.onclick = ev => { if (ev.target.closest('a')) return; const ti = +tr.dataset.ti, pi = +tr.dataset.ply; const same = s && s.kind === 'comp' && s.i === ti && s.ply === pi; st.keepAll = all; select({ kind: 'comp', i: ti, ply: same ? null : pi }); dock.focus(); });
   dock.querySelectorAll('tr[data-grp]').forEach(tr => tr.onclick = () => { const ti = +tr.dataset.grp; st.keepAll = true; select({ kind: 'comp', i: ti }); });
-  $('dHide').onclick = () => { st.dockHidden = true; renderPlyDock(); };
   $('dCsv').onclick = async () => { try { await navigator.clipboard.writeText(plyCsv(rows, all)); setStatus('Ply table copied as CSV (paste into Excel)', 'ok'); } catch (e) { setStatus('Clipboard unavailable in this view', 'warn'); } };
   dock.onkeydown = ev => {
     if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp') return; ev.preventDefault();
     const cur = rows.findIndex(sel); const nx = ev.key === 'ArrowDown' ? Math.min(rows.length - 1, cur + 1) : Math.max(0, cur < 0 ? 0 : cur - 1); const r = rows[nx]; if (!r) return;
     st.keepAll = all; select({ kind: 'comp', i: r.ti, ply: r.i });
-    const el = $('plydock'); el.focus(); const tr = el.querySelector('tr.sel'); if (tr) tr.scrollIntoView({ block: 'nearest' });
+    const el = dockEl; el.focus(); const tr = el.querySelector('tr.sel'); if (tr) tr.scrollIntoView({ block: 'nearest' });
   };
   dock.scrollTop = keep; if (xh) { const f = dock.querySelector('tr.xh'); if (f) f.scrollIntoView({ block: 'nearest' }); }
 }

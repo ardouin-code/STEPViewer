@@ -497,7 +497,7 @@ function laminateShorthand(angles) {
 }
 
 function analyzeComposites(m) {
-  const res = { tables: [], counts: {}, llai: 0, schema: m.fileSchema(), recPractices: m.recPracticeIds(), hasComposites: false };
+  const res = { tables: [], materials: [], counts: {}, llai: 0, schema: m.fileSchema(), recPractices: m.recPracticeIds(), hasComposites: false };
   const bt = m.byType();
   const count = (re) => { let c = 0; for (const [k, v] of bt) if (re.test(k)) c += v.length; return c; };
   res.counts = {
@@ -600,22 +600,23 @@ function analyzeComposites(m) {
   const pdLabel = pd => { const i = pdInfo.get(pd); if (!i) return '#' + pd; return isSeq(pd) ? (i.pdId || i.name) : (i.name || i.pdId); };
 
   const plyData = pd => {
-    const out = { pd, name: pdLabel(pd), kind: constKind(pd), angle: null, angleRaw: '', thickness: null, thicknessUnit: '', percent: null, material: '', rosette: null };
+    const out = { pd, name: pdLabel(pd), product: (pdInfo.get(pd) || {}).product || 0, kind: constKind(pd), angle: null, angleRaw: '', angleItem: 0, angleToDeg: 1, thickness: null, thicknessUnit: '', percent: null, material: '', materialPd: 0, materialProduct: 0, sheetReps: [], rosette: null };
     for (const { rep, prop } of repsOf(pd)) {
       for (const it of repItems(rep)) {
         const me = readMeasure(m, it); if (!me) continue;
-        if (me.type === 'PLANE_ANGLE_MEASURE') { out.angle = me.value * (me.info.toDeg || 1); out.angleRaw = me.value + ' ' + me.unit; const rb = rosetteOf.get(rep); if (rb) out.rosette = rosetteInfo(rb); }
+        if (me.type === 'PLANE_ANGLE_MEASURE') { out.angle = me.value * (me.info.toDeg || 1); out.angleRaw = me.value + ' ' + me.unit; out.angleItem = it; out.angleToDeg = me.info.toDeg || 1; const rb = rosetteOf.get(rep); if (rb) out.rosette = rosetteInfo(rb); }
         else if (me.type === 'LENGTH_MEASURE' && out.thickness == null) { out.thickness = me.value; out.thicknessUnit = me.unit; }
         else if (me.type === 'RATIO_MEASURE') out.percent = me.value;
       }
     }
-    const mat = (material.get(pd) || []).find(x => pdInfo.has(x)); if (mat) out.material = pdProduct(mat) || pdLabel(mat);
+    const mat = (material.get(pd) || []).find(x => pdInfo.has(x)); if (mat) { out.material = pdProduct(mat) || pdLabel(mat); out.materialPd = mat; out.materialProduct = (pdInfo.get(mat) || {}).product || 0; }
     out.shapes = []; out.curves = [];      // curves: boundary curves of the ply (outer bound / inner bounds) as {id, role}
     for (const pds of m.referencedBy(pd)) if (m.isA(pds, 'PRODUCT_DEFINITION_SHAPE')) for (const sa of m.referencedBy(pds)) if (m.isA(sa, 'SHAPE_ASPECT')) {
       const a = m.args(sa, 'SHAPE_ASPECT'); const role = a && a[0] && a[0].v ? decodeStr(a[0].v) : ''; if (role) out.shapes.push(role);
       for (const pr of m.referencedBy(sa)) if (m.isA(pr, 'PROPERTY_DEFINITION')) for (const sdr of m.referencedBy(pr)) if (m.isA(sdr, 'SHAPE_DEFINITION_REPRESENTATION')) {
         const sa2 = m.args(sdr, 'SHAPE_DEFINITION_REPRESENTATION'); if (!sa2 || !sa2[1] || sa2[1].k !== 'ref') continue;
         const rep = sa2[1].v; let ra = m.args(rep, 'REPRESENTATION'); if (!ra) { const q = m.ast(rep); if (q.parts.length === 1) ra = q.parts[0].args; }
+        if (m.names(rep).includes('COMPOSITE_SHEET_REPRESENTATION') && !out.sheetReps.includes(rep)) out.sheetReps.push(rep);
         if (ra && ra[1] && ra[1].k === 'list') for (const it of ra[1].v) if (it.k === 'ref' && m.names(it.v).some(n => /(^|_)CURVE$|^POLYLINE$/.test(n)) && !out.curves.some(c => c.id === it.v)) out.curves.push({ id: it.v, role });
       }
     }
@@ -654,6 +655,7 @@ function analyzeComposites(m) {
     if (T.kind === 'percentage_laminate_table') { T.percentTotal = T.plies.reduce((s, p) => s + (p.percent || 0), 0); }
     res.tables.push(T);
   }
+  { const mm = new Map(); res.tables.forEach(t => t.plies.forEach(p => { if (!p.materialPd) return; let e = mm.get(p.materialPd); if (!e) mm.set(p.materialPd, e = { pd: p.materialPd, product: p.materialProduct, name: p.material, plies: 0 }); e.plies++; })); res.materials = [...mm.values()]; }
   for (const r of res.rosettes) r.tables = res.tables.filter(t => t.rosettes.some(x => x.id === r.id)).map(t => t.name);
   if (!res.tables.length) {
     res.notes.push('No laminate tables, plies, sequences or core samples are present in this file.');
@@ -808,6 +810,42 @@ function setProductFields(m, productId, f) {
   m.setAst(productId, ast);
 }
 
+
+
+/* ---- ply editing ---- */
+const clone = o => JSON.parse(JSON.stringify(o));
+const partArgs = (ast, name, minArgs) => { const p = ast.parts.find(x => x.name === name) || (ast.parts.length === 1 ? ast.parts[0] : null); return p && p.args.length >= (minArgs || 0) ? p.args : null; };
+/** Rename a ply: its product (id and name when they equalled the old name), its product_definition id, and its composite sheet representation(s). */
+function setPlyName(m, ply, name) {
+  const old = ply.name;
+  const ren = (id, name0, idxs) => { const ast = clone(m.ast(id)); const a = partArgs(ast, name0); if (!a) return; let ch = false; for (const i of idxs) if (a[i] && a[i].k === 'str' && decodeStr(a[i].v) === old) { a[i] = S(name); ch = true; } if (ch) m.setAst(id, ast); };
+  if (ply.product) { const ast = clone(m.ast(ply.product)); const a = partArgs(ast, 'PRODUCT'); if (a) { if (a[0] && a[0].k === 'str' && decodeStr(a[0].v) === old) a[0] = S(name); a[1] = S(name); m.setAst(ply.product, ast); } }
+  ren(ply.pd, 'PRODUCT_DEFINITION', [0]);
+  for (const r of ply.sheetReps || []) ren(r, 'REPRESENTATION', [0]);
+}
+/** Set the ply fibre angle (degrees); converts to the unit of the existing PLANE_ANGLE_MEASURE. */
+function setPlyAngle(m, ply, deg) {
+  if (!ply.angleItem) throw new Error('This ply has no angle item to edit');
+  const ast = clone(m.ast(ply.angleItem)); let typed = null;
+  for (const p of ast.parts) { if (/MEASURE_WITH_UNIT$/.test(p.name) && p.args.length >= 2) typed = p.args[0]; else if (p.name === 'MEASURE_REPRESENTATION_ITEM' && p.args.length === 3) typed = p.args[1]; }
+  if (!typed || typed.k !== 'typed') throw new Error('Unsupported angle item form');
+  typed.args[0] = { k: 'num', v: fmtNum(deg / (ply.angleToDeg || 1)) }; m.setAst(ply.angleItem, ast);
+}
+/** Point the ply at another stock material product_definition (make_from_usage_option), creating the link if missing. */
+function setPlyMaterial(m, ply, matPd) {
+  let done = false;
+  for (const id of m.ofType('MAKE_FROM_USAGE_OPTION')) {
+    const ast = clone(m.ast(id)); const a = partArgs(ast, 'MAKE_FROM_USAGE_OPTION', 5); if (!a || !a[3] || a[3].k !== 'ref' || a[3].v !== ply.pd) continue;
+    a[4] = { k: 'ref', v: matPd }; m.setAst(id, ast); done = true;
+  }
+  if (!done) m.add("MAKE_FROM_USAGE_OPTION('','','',#" + ply.pd + ',#' + matPd + ',1,$,$)');
+}
+/** Rename a stock material (changes it for every ply that uses it). */
+function renameMaterial(m, mat, name) {
+  if (!mat.product) throw new Error('Material has no product');
+  const ast = clone(m.ast(mat.product)); const a = partArgs(ast, 'PRODUCT'); const old = a[1] && a[1].k === 'str' ? decodeStr(a[1].v) : '';
+  if (a[0] && a[0].k === 'str' && decodeStr(a[0].v) === old) a[0] = S(name); a[1] = S(name); m.setAst(mat.product, ast);
+}
 
 /** All rosettes (reinforcement_orientation_basis and the *_11 subtypes) with their placement. */
 function readRosettes(m) {
@@ -1045,15 +1083,16 @@ function makeSample() {
   return 'ISO-10303-21;\nHEADER;\n' + header.map(h => h + ';').join('\n') + '\nENDSEC;\nDATA;\n' + L.join('\n') + '\nENDSEC;\nEND-ISO-10303-21;\n';
 }
 
-const API = { extractCurves, readRosettes, StepModel, parseBody, serBody, decodeStr, analyzeComposites, laminateShorthand, buildAssembly, setInstanceTransform, setProductFields, readPlacement, toEuler, fromEuler, makeSample, fmtNum, quickNames, splitStatements };
+const API = { extractCurves, readRosettes, StepModel, parseBody, serBody, decodeStr, analyzeComposites, laminateShorthand, buildAssembly, setInstanceTransform, setProductFields, setPlyName, setPlyAngle, setPlyMaterial, renameMaterial, readPlacement, toEuler, fromEuler, makeSample, fmtNum, quickNames, splitStatements };
 if (typeof module !== 'undefined' && module.exports) module.exports = API; else root.StepCore = API;
 })(typeof self !== 'undefined' ? self : this);
 
 </script>
 <script src="https://cdn.jsdelivr.net/npm/occt-import-js@0.0.23/dist/occt-import-js.js"></script>
 <script type="module">
-let THREE = null, OrbitControls = null;
-let threeErr = ''; try { THREE = await import('three'); ({ OrbitControls } = await import('three/addons/controls/OrbitControls.js')); } catch (e) { THREE = null; threeErr = String(e && e.message || e); }
+let THREE = null, OrbitControls = null, FL = null, threeErr = '';
+try { THREE = await import('three'); ({ OrbitControls } = await import('three/addons/controls/OrbitControls.js')); } catch (e) { THREE = null; threeErr = String((e && e.message) || e); }
+if (THREE) { try { const [a, b, c] = await Promise.all([import('three/addons/lines/LineSegments2.js'), import('three/addons/lines/LineMaterial.js'), import('three/addons/lines/LineSegmentsGeometry.js')]); FL = { LineSegments2: a.LineSegments2, LineMaterial: b.LineMaterial, LineSegmentsGeometry: c.LineSegmentsGeometry }; } catch (e) { FL = null; } }
 
 const SC = window.StepCore;
 const $ = id => document.getElementById(id);
@@ -1065,6 +1104,7 @@ const st = { model: null, name: 'model.stp', hist: [], fut: [], tab: 'asm', asm:
 
 /* ---------------- 3D ---------------- */
 const view = $('v3d');
+const fatMats = [];
 let renderer = null, scene = null, camera = null, controls = null;
 let modelGroup = null, curveGroup = null, wire = false, nodeInfos = [], hilite = [];
 if (THREE) {
@@ -1080,9 +1120,14 @@ if (THREE) {
     const dl = new THREE.DirectionalLight(0xffffff, 1.4); dl.position.set(1, -2, 3); scene.add(dl);
   } catch (e) { renderer = null; }
 }
-function resize() { if (!renderer) return; const r = view.getBoundingClientRect(); renderer.setSize(r.width, r.height, false); camera.aspect = r.width / Math.max(r.height, 1); camera.updateProjectionMatrix(); }
+function resize() { if (!renderer) return; const r = view.getBoundingClientRect(); renderer.setSize(r.width, r.height, false); fatMats.forEach(mt => mt.resolution.set(r.width, r.height)); camera.aspect = r.width / Math.max(r.height, 1); camera.updateProjectionMatrix(); }
 new ResizeObserver(resize).observe(view); resize();
-(function loop() { requestAnimationFrame(loop); if (renderer) { controls.update(); renderer.render(scene, camera); } })();
+(function loop() {
+  requestAnimationFrame(loop);
+  if (!renderer) return; controls.update();
+  if (curveGroup) curveGroup.children.forEach(o => { if (o.userData.tri) o.scale.setScalar(Math.max(1e-6, camera.position.distanceTo(o.position) * 0.12 * (o.userData.boost || 1))); });   // rosette axis systems keep a constant on-screen size
+  renderer.render(scene, camera);
+})();
 function fit() {
   if (!renderer) return;
   const b = new THREE.Box3();
@@ -1103,33 +1148,93 @@ function curveColour(c) {
   if (k[0] + k[1] + k[2] < 0.25) return dark ? 0xaeb6c2 : 0x111111;
   return new THREE.Color(k[0], k[1], k[2]).getHex();
 }
+function mkLines(pos, color, width, o) {
+  o = o || {};
+  if (FL) {
+    const g = new FL.LineSegmentsGeometry(); g.setPositions(pos);
+    const mt = new FL.LineMaterial({ color, linewidth: width, transparent: true, opacity: o.opacity == null ? 1 : o.opacity, depthTest: o.depthTest !== false });
+    const r = view.getBoundingClientRect(); mt.resolution.set(r.width || 800, r.height || 600); fatMats.push(mt);
+    return new FL.LineSegments2(g, mt);
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  return new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color, transparent: true, opacity: o.opacity == null ? 1 : o.opacity, depthTest: o.depthTest !== false }));
+}
+function labelSprite(text, fg, bg, h) {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 96; const x = c.getContext('2d');
+  x.font = '600 52px system-ui,Segoe UI,Arial'; const w = Math.min(244, x.measureText(text).width + 36);
+  if (bg) { x.fillStyle = bg; x.beginPath(); x.roundRect ? x.roundRect(128 - w / 2, 14, w, 68, 22) : x.rect(128 - w / 2, 14, w, 68); x.fill(); }
+  x.fillStyle = fg; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(text, 128, 50);
+  const tx = new THREE.CanvasTexture(c); tx.colorSpace = THREE.SRGBColorSpace;
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tx, depthTest: false, transparent: true })); sp.scale.set(h * 256 / 96, h, 1); sp.raycast = () => {}; return sp;
+}
+const FIBRE = 0xc2255c;
+/* Rosette axis system (CATIA Composites style): 3 arrowed axes 1 / 2 / 3 on a translucent 1-2 reference disc with a protractor ring, origin dot and name tag. Unit size, scaled per frame. */
+function buildTriad(r) {
+  const g = new THREE.Group(); const mats = []; g.userData = { rosId: r.id, tri: true, mats, boost: 1 };
+  const reg = (o, ord) => { o.traverse(x => { if (x.material) { x.material.depthTest = false; x.material.transparent = true; x.material.__o0 = x.material.opacity; mats.push(x.material); x.renderOrder = ord || 10; } }); g.add(o); return o; };
+  const p = r.placement; const m4 = new THREE.Matrix4().makeBasis(new THREE.Vector3(...p.x), new THREE.Vector3(...p.y), new THREE.Vector3(...p.z));
+  g.quaternion.setFromRotationMatrix(m4); g.position.set(...p.loc);
+  const disc = new THREE.Mesh(new THREE.CircleGeometry(0.66, 72), new THREE.MeshBasicMaterial({ color: 0x4dabf7, opacity: 0.12, side: THREE.DoubleSide })); disc.raycast = () => {}; reg(disc, 8);
+  const ring = []; for (let i = 0; i < 96; i++) { const a0 = i / 96 * Math.PI * 2, a1 = (i + 1) / 96 * Math.PI * 2; ring.push(Math.cos(a0) * 0.66, Math.sin(a0) * 0.66, 0, Math.cos(a1) * 0.66, Math.sin(a1) * 0.66, 0); }
+  const rl = mkLines(ring, 0x74c0fc, 1.5, { depthTest: false, opacity: 0.9 }); rl.raycast = () => {}; reg(rl, 9);
+  const ticks = []; for (let d = 0; d < 360; d += 15) { const a = d * Math.PI / 180, big = d % 45 === 0, r0 = big ? 0.56 : 0.61; ticks.push(Math.cos(a) * r0, Math.sin(a) * r0, 0, Math.cos(a) * 0.66, Math.sin(a) * 0.66, 0); }
+  const tk = mkLines(ticks, 0x74c0fc, 1.2, { depthTest: false, opacity: 0.9 }); tk.raycast = () => {}; reg(tk, 9);
+  [[45, '45°'], [90, '90°'], [-45, '−45°']].forEach(([d, t]) => { const a = d * Math.PI / 180; const sp = labelSprite(t, '#74c0fc', null, 0.075); sp.position.set(Math.cos(a) * 0.78, Math.sin(a) * 0.78, 0); reg(sp, 11); });
+  const AX = [[new THREE.Vector3(1, 0, 0), 0xf03e3e, '1'], [new THREE.Vector3(0, 1, 0), 0x37b24d, '2'], [new THREE.Vector3(0, 0, 1), 0x1c7ed6, '3']];
+  AX.forEach(([d, col, t]) => {
+    const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d);
+    const sh = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.8, 12), new THREE.MeshBasicMaterial({ color: col })); sh.quaternion.copy(q); sh.position.copy(d).multiplyScalar(0.4); reg(sh, 12);
+    const cn = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.2, 20), new THREE.MeshBasicMaterial({ color: col })); cn.quaternion.copy(q); cn.position.copy(d).multiplyScalar(0.9); reg(cn, 12);
+    const sp = labelSprite(t, '#ffffff', '#' + col.toString(16).padStart(6, '0'), 0.13); sp.position.copy(d).multiplyScalar(1.12); reg(sp, 13);
+  });
+  const dot = new THREE.Mesh(new THREE.SphereGeometry(0.045, 16, 12), new THREE.MeshBasicMaterial({ color: 0xf1f3f5 })); reg(dot, 14);
+  const nm = labelSprite(r.name, '#ffffff', 'rgba(33,37,41,.85)', 0.1); nm.position.set(0, -0.2, 0.04); reg(nm, 15);
+  g.userData.fibHolder = new THREE.Group(); g.add(g.userData.fibHolder);
+  return g;
+}
+/* The ply fibre direction drawn on a rosette: arrow rotated by the ply angle about axis 3, with an arc from axis 1. */
+function showFibre(rosId, deg) {
+  if (!curveGroup) return;
+  curveGroup.children.forEach(o => {
+    if (!o.userData.tri) return; const hd = o.userData.fibHolder; while (hd.children.length) { const c = hd.children[0]; hd.remove(c); c.traverse(x => { if (x.geometry) x.geometry.dispose(); if (x.material) { x.material.dispose(); const i = fatMats.indexOf(x.material); if (i >= 0) fatMats.splice(i, 1); } }); }
+    if (rosId !== o.userData.rosId || deg == null) return;
+    const rad = deg * Math.PI / 180; const add = (ob, ord) => { ob.traverse(x => { if (x.material) { x.material.depthTest = false; x.material.transparent = true; x.renderOrder = ord; } }); hd.add(ob); };
+    const arrow = new THREE.Group(); arrow.rotation.z = rad;
+    const sh = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.7, 14), new THREE.MeshBasicMaterial({ color: FIBRE })); sh.rotation.z = -Math.PI / 2; sh.position.x = 0.35; sh.raycast = () => {}; arrow.add(sh);
+    const cn = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.24, 20), new THREE.MeshBasicMaterial({ color: FIBRE })); cn.rotation.z = -Math.PI / 2; cn.position.x = 0.82; cn.raycast = () => {}; arrow.add(cn);
+    add(arrow, 16);
+    const n = Math.max(2, Math.ceil(Math.abs(deg) / 4)); const pts = []; for (let i = 0; i < n; i++) { const a0 = rad * i / n, a1 = rad * (i + 1) / n; pts.push(Math.cos(a0) * 0.5, Math.sin(a0) * 0.5, 0.004, Math.cos(a1) * 0.5, Math.sin(a1) * 0.5, 0.004); }
+    const arc = mkLines(pts, FIBRE, 3, { depthTest: false }); arc.raycast = () => {}; add(arc, 16);
+    const lb = labelSprite((Math.round(deg * 100) / 100) + '°', '#ffffff', '#c2255c', 0.12); lb.position.set(Math.cos(rad / 2) * 0.36, Math.sin(rad / 2) * 0.36, 0.01); add(lb, 17);
+  });
+}
 function buildCurves() {
   if (!renderer) return;
   if (curveGroup) { scene.remove(curveGroup); curveGroup.traverse(o => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); }); }
+  fatMats.length = 0;
   curveGroup = new THREE.Group(); const geo = st.geo; const bb = new THREE.Box3();
   if (geo) for (const c of geo.curves) {
     const pos = []; for (const s of c.segs) for (let i = 1; i < s.length; i++) pos.push(s[i - 1][0], s[i - 1][1], s[i - 1][2], s[i][0], s[i][1], s[i][2]);
-    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    const col = curveColour(c); const ln = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: col, transparent: true }));
-    ln.userData = { curveId: c.id, group: c.group, base: col }; curveGroup.add(ln);
+    const col = curveColour(c); const ln = mkLines(pos, col, 2);
+    const halo = mkLines(pos, ORANGE, 8, { opacity: 0.2, depthTest: false }); halo.visible = false; halo.raycast = () => {}; halo.renderOrder = 4; ln.add(halo);
+    ln.userData = { curveId: c.id, group: c.group, base: col, halo }; curveGroup.add(ln);
     bb.expandByPoint(new THREE.Vector3(c.bbox[0], c.bbox[1], c.bbox[2])); bb.expandByPoint(new THREE.Vector3(c.bbox[3], c.bbox[4], c.bbox[5]));
   }
-  const diag = bb.isEmpty() ? 100 : bb.getSize(new THREE.Vector3()).length();
-  for (const r of (st.comp ? st.comp.rosettes : [])) {                       // rosette triads: X = fibre 11 direction (red), Y (green), Z = normal (blue)
-    if (!r.placement) continue; const p = r.placement, L = diag * 0.07; const o = r.placement.loc;
-    [[p.x, 0xe03131], [p.y, 0x2f9e44], [p.z, 0x1c7ed6]].forEach(([d, col]) => {
-      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute([o[0], o[1], o[2], o[0] + d[0] * L, o[1] + d[1] * L, o[2] + d[2] * L], 3));
-      const ln = new THREE.Line(g, new THREE.LineBasicMaterial({ color: col, transparent: true })); ln.userData = { rosId: r.id, base: col }; curveGroup.add(ln);
-    });
-  }
+  for (const r of (st.comp ? st.comp.rosettes : [])) if (r.placement) curveGroup.add(buildTriad(r));
   scene.add(curveGroup);
 }
 function setCurveHighlight(isOn, rosOn) {
   if (!curveGroup) return; const active = !!(isOn || rosOn);
   curveGroup.children.forEach(o => {
-    const isCurve = o.userData.curveId != null; const on = active && (isCurve ? (isOn && isOn(o)) : (rosOn && rosOn(o)));
-    o.material.color.setHex(on ? ORANGE : o.userData.base); o.material.opacity = active && !on ? 0.2 : 1; o.material.needsUpdate = true;
-    o.renderOrder = on ? 2 : 0;
+    const u = o.userData;
+    if (u.tri) {
+      const on = !!(rosOn && rosOn(o)); u.boost = on ? 1.35 : 1;
+      u.mats.forEach(mt => { mt.opacity = (active && !on && !isOn) ? Math.max(0.05, 0.25 * (mt.__o0 || 1)) : (mt.__o0 == null ? 1 : mt.__o0); });
+      return;
+    }
+    const on = active && isOn && isOn(o); const mt = o.material;
+    mt.color.setHex(on ? ORANGE : u.base); mt.opacity = active && !on ? 0.16 : 1; mt.depthTest = !on; mt.linewidth = on ? 3.2 : (active ? 1.2 : 2);
+    u.halo.visible = !!on; o.renderOrder = on ? 6 : 0;
   });
 }
 const dockEl = document.createElement('div'); dockEl.id = 'plydock'; dockEl.hidden = true;
@@ -1244,6 +1349,8 @@ function applyHilite() {
   else if (s && s.kind === 'ros') rosOn = o => o.userData.rosId === s.id;
   const plyCurves = selectedCurveIds(); if (plyCurves) curveOn = o => plyCurves.has(o.userData.curveId);
   setCurveHighlight(curveOn, rosOn);
+  { let fr = null, fd = null; if (s && s.kind === 'comp' && s.ply != null) { const t = st.comp.tables[s.i], p = t && t.plies[s.ply]; if (p && p.rosette && p.angle != null) { fr = p.rosette.id; fd = p.angle; } }
+    showFibre(fr, fd); if (fr != null && curveGroup) curveGroup.children.forEach(o => { if (o.userData.tri) o.userData.boost = o.userData.rosId === fr ? 1.25 : 1; }); }
   if (!plyCurves && (curveOn || rosOn)) { if (modelGroup) setHighlight(null); return; }
   if (!modelGroup) return;
   if (s && s.kind === 'asm') {
@@ -1267,11 +1374,11 @@ if (renderer) renderer.domElement.addEventListener('pointerup', e => {
   if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
   const r = renderer.domElement.getBoundingClientRect(); ptr.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(ptr, camera);
-  const bb = new THREE.Box3(); if (curveGroup && curveGroup.children.length) bb.setFromObject(curveGroup); ray.params.Line.threshold = bb.isEmpty() ? 1 : bb.getSize(new THREE.Vector3()).length() * 0.004;
+  const bb = new THREE.Box3(); if (curveGroup && curveGroup.children.length) bb.setFromObject(curveGroup); ray.params.Line.threshold = bb.isEmpty() ? 1 : bb.getSize(new THREE.Vector3()).length() * 0.004; ray.params.Line2 = { threshold: 6 };
   const hit = modelGroup ? ray.intersectObjects(modelGroup.children)[0] : null;
-  const lhit = curveGroup ? ray.intersectObjects(curveGroup.children)[0] : null;
+  const lhit = curveGroup ? ray.intersectObjects(curveGroup.children, true).find(x => { let o = x.object; while (o && o.userData.curveId == null && o.userData.rosId == null) o = o.parent; return !!o; }) : null;
   if (lhit && (!hit || lhit.distance <= hit.distance * 1.02)) {
-    const u = lhit.object.userData; setTab('comp');
+    let ho = lhit.object; while (ho && ho.userData.curveId == null && ho.userData.rosId == null) ho = ho.parent; const u = ho.userData; setTab('comp');
     if (u.rosId != null) select({ kind: 'ros', id: u.rosId }); else select({ kind: 'curve', id: u.curveId }); return;
   }
   if (!hit) return;
@@ -1610,7 +1717,7 @@ function inspAsm(el, s) {
   }
   el.innerHTML = h; wireGo(el);
   if (prod) { $('pId').value = dec(prod[0].v || ''); $('pName').value = dec(prod[1].v || ''); $('pDesc').value = prod[2] ? dec(prod[2].v || '') : ''; } else ['pId', 'pName', 'pDesc'].forEach(i => $(i).disabled = true);
-  $('pApply').onclick = () => commit(() => SC.setProductFields(m, n.product, { id: $('pId').value.replace(/'/g, "''"), name: $('pName').value.replace(/'/g, "''"), desc: $('pDesc').value.replace(/'/g, "''") }), 'Product updated');
+  $('pApply').onclick = () => commit(() => SC.setProductFields(m, n.product, { id: $('pId').value, name: $('pName').value, desc: $('pDesc').value }), 'Product updated');
   const ta = $('tApply'); if (ta) ta.onclick = () => {
     const g = i => parseFloat($(i).value); const t = { x: g('tx'), y: g('ty'), z: g('tz'), rx: g('rx'), ry: g('ry'), rz: g('rz') };
     if (Object.values(t).some(isNaN)) { setStatus('Enter numbers in all six fields', 'err'); return; }
@@ -1634,14 +1741,36 @@ function inspComp(el, s) {
   if (t.rosettes.length) h += '<h3>Rosettes</h3>' + t.rosettes.map(r => '<div><span class="chips"><a data-go="' + r.id + '">#' + r.id + '</a></span>' + esc(r.name) + ' <span class="mute">' + esc(r.type) + '</span></div>').join('');
   const p = s.ply != null ? t.plies[s.ply] : null;
   if (p) {
-    h += '<h3>Selected ply</h3><div class="grid2"><span class="mute">Name</span><b>' + esc(p.name) + '</b><span class="mute">Position</span><span>' + p.index + ' of ' + t.plies.length + (p.seq ? ' · ' + esc(p.seq) : '') + '</span>' +
-      '<span class="mute">Type</span><span>' + esc(p.kind) + '</span>' + (p.angle != null ? '<span class="mute">Angle</span><span>' + fmt(p.angle) + '° <span class="mute">(' + esc(p.angleRaw) + ')</span></span>' : '') +
-      (p.rosette ? '<span class="mute">Rosette</span><span>' + esc(p.rosette.name) + ' <span class="mute">' + esc(p.rosette.type) + '</span></span>' : '') + (p.material ? '<span class="mute">Material</span><span>' + esc(p.material) + '</span>' : '') +
-      (p.thickness != null ? '<span class="mute">Thickness</span><span>' + fmt(p.thickness) + ' ' + esc(p.thicknessUnit) + '</span>' : '') + '<span class="mute">Entity</span><span class="chips"><a data-go="' + p.pd + '">#' + p.pd + '</a></span></div>';
+    const mats = st.comp.materials || [];
+    h += '<h3>Selected ply</h3><div class="grid2"><span class="mute">Name</span><input id="eName" value="' + esc(p.name) + '">' +
+      '<span class="mute">Angle °</span><input id="eAngle" type="number" step="any" value="' + (p.angle == null ? '' : fnum(p.angle, 6)) + '"' + (p.angleItem ? '' : ' disabled title="This constituent has no ply angle"') + '>' +
+      '<span class="mute">Material</span><select id="eMat">' + (p.materialPd ? '' : '<option value="">(none)</option>') + mats.map(x => '<option value="' + x.pd + '"' + (x.pd === p.materialPd ? ' selected' : '') + '>' + esc(x.name.trim()) + ' (' + x.plies + ')</option>').join('') + '</select>' +
+      '<span class="mute">Position</span><span>' + p.index + ' of ' + t.plies.length + (p.seq ? ' · ' + esc(p.seq) : '') + '</span>' +
+      '<span class="mute">Type</span><span>' + esc(p.kind) + '</span>' +
+      (p.rosette ? '<span class="mute">Rosette</span><span>' + esc(p.rosette.name) + ' <span class="mute">' + esc(p.rosette.type) + '</span></span>' : '') +
+      (p.thickness != null ? '<span class="mute">Thickness</span><span>' + fmt(p.thickness) + ' ' + esc(p.thicknessUnit) + '</span>' : '') + '<span class="mute">Entity</span><span class="chips"><a data-go="' + p.pd + '">#' + p.pd + '</a></span></div>' +
+      '<div style="display:flex;gap:6px;margin-top:8px;align-items:center"><button class="primary" id="ePly">Apply to ply</button><span class="mute">Name, angle and material are written to the STEP entities (undo available).</span></div>' +
+      (p.materialPd ? '<details style="margin-top:8px"><summary class="mute">Rename material for all its plies</summary><div style="display:flex;gap:6px;margin-top:4px"><input id="eMatName" value="' + esc(p.material.trim()) + '" style="flex:1"><button id="eMatRen">Rename</button></div></details>' : '');
     if ((p.curves || []).length) h += '<h3>Boundary curves <span class="mute">(highlighted in 3D)</span></h3>' + p.curves.map(c => { const g = st.geo && st.geo.curves.find(x => x.id === c.id); return '<div><span class="mute">' + esc(c.role) + '</span> <a class="xl" data-curve="' + c.id + '">' + esc(g ? g.name : '#' + c.id) + '</a>' + (g ? ' <span class="mute">' + fnum(g.length, 1) + ' long</span>' : '') + '</div>'; }).join('');
   } else h += '<p class="note">The ply table is shown under the 3D view. Click a row there (or a ply in the tree) to highlight its geometry.</p>';
   h += '<p class="note">Reads CAx-IF Composite Materials RP V4.2–V4.4 (also the older AP209 *_definition names). <span class="chips"><a data-go="' + t.pd + '">Open table entity #' + t.pd + '</a></span></p>';
-  el.innerHTML = h; wireGo(el); el.querySelectorAll('[data-curve]').forEach(a => a.onclick = () => select({ kind: 'curve', id: +a.dataset.curve }));
+  el.innerHTML = h; wireGo(el);
+  if (p) {
+    const apply = () => {
+      const nm = $('eName').value.trim(), ang = $('eAngle').value === '' ? null : parseFloat($('eAngle').value), mat = $('eMat').value ? +$('eMat').value : 0;
+      if (!nm) { setStatus('The ply needs a name', 'err'); return; }
+      if (ang != null && isNaN(ang)) { setStatus('Angle must be a number', 'err'); return; }
+      const ch = []; if (nm !== p.name) ch.push('name'); if (ang != null && p.angleItem && Math.abs(ang - p.angle) > 1e-7) ch.push('angle'); if (mat && mat !== p.materialPd) ch.push('material');
+      if (!ch.length) { setStatus('Nothing changed', 'warn'); return; }
+      commit(() => {
+        if (ch.includes('name')) SC.setPlyName(st.model, p, nm);
+        if (ch.includes('angle')) SC.setPlyAngle(st.model, p, ang);
+        if (ch.includes('material')) SC.setPlyMaterial(st.model, p, mat);
+      }, 'Ply updated (' + ch.join(', ') + ')');
+    };
+    $('ePly').onclick = apply; ['eName', 'eAngle'].forEach(id => $(id).onkeydown = e => { if (e.key === 'Enter') apply(); });
+    const rb = $('eMatRen'); if (rb) rb.onclick = () => { const nm = $('eMatName').value.trim(); if (!nm) { setStatus('Enter a material name', 'err'); return; } const mt = (st.comp.materials || []).find(x => x.pd === p.materialPd); commit(() => SC.renameMaterial(st.model, mt, nm), 'Material renamed'); };
+  } el.querySelectorAll('[data-curve]').forEach(a => a.onclick = () => select({ kind: 'curve', id: +a.dataset.curve }));
 }
 
 
@@ -1653,7 +1782,7 @@ function inspRos(el, s) {
     const p = r.placement;
     h += '<div class="grid2"><span class="mute">Origin</span><span class="mono">' + vec(p.loc) + '</span><span class="mute">Fibre 11 (X)</span><span class="mono">' + vec(p.x) + '</span><span class="mute">22 (Y)</span><span class="mono">' + vec(p.y) + '</span><span class="mute">Normal 33 (Z)</span><span class="mono">' + vec(p.z) + '</span>' +
       '<span class="mute">Euler X,Y,Z °</span><span class="mono">' + fnum(r.euler.rx, 3) + ', ' + fnum(r.euler.ry, 3) + ', ' + fnum(r.euler.rz, 3) + '</span></div>';
-    h += '<p class="note">Drawn in the 3D view as a triad: red = fibre 11 direction, green = 22, blue = normal 33. Per the RP, a cartesian_11 rosette\'s 33 direction is the upward normal of the laminate base surface.</p>';
+    h += '<p class="note">Drawn in 3D as an axis system: <b style="color:#f03e3e">1</b> = fibre (0°) direction, <b style="color:#37b24d">2</b> = in-plane transverse, <b style="color:#1c7ed6">3</b> = normal, on a reference disc with an angle ring (45°, 90°, −45°). Select a ply to see its fibre arrow at the ply angle.</p>';
   } else h += '<p class="note warn">No axis2_placement_3d found for this rosette (e.g. a curve/cylindrical/polar rosette defined by geometry).</p>';
   h += r.tables.length ? '<p>Used by: <b>' + esc(r.tables.join(', ')) + '</b></p>' : '<p class="warn">Not linked to any laminate table or ply (no ply_orientation_angle refers to it).</p>';
   h += '<p class="chips">Entities: <a data-go="' + r.id + '">#' + r.id + '</a>' + (r.item ? '<a data-go="' + r.item + '">#' + r.item + '</a>' : '') + '</p>';

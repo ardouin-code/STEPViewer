@@ -905,23 +905,73 @@ function trimTarget(m, arr) {            // -> {p:[x,y,z]} | {t:number} | null
   for (const x of arr.v) { if (x.k === 'ref') { const p = readTriple(m, x.v, 'CARTESIAN_POINT'); if (p) return { p }; } else if (x.k === 'typed' && /PARAMETER_VALUE/.test(x.name)) out = { t: numOf(x.args[0]) }; }
   return out;
 }
+/* Exact curve evaluation + adaptive polyline sampling (chord-deviation tolerance), so arcs and splines follow the true surface. */
+function makeBSplineEval(g) {
+  const { deg, P, U, w } = g; const n = P.length; const t0 = U[deg], t1 = U[n];
+  const span = t => { if (t >= U[n]) return n - 1; let lo = deg, hi = n; while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (t >= U[mid]) lo = mid; else hi = mid; } return lo; };
+  const at = t => {
+    t = Math.min(Math.max(t, t0), t1); const k = span(t); const d = [];
+    for (let j = 0; j <= deg; j++) { const p = P[j + k - deg], ww = w ? w[j + k - deg] : 1; d.push([p[0] * ww, p[1] * ww, p[2] * ww, ww]); }
+    for (let r = 1; r <= deg; r++) for (let j = deg; j >= r; j--) {
+      const den = U[j + 1 + k - r] - U[j + k - deg]; const al = den > 0 ? (t - U[j + k - deg]) / den : 0;
+      for (let q = 0; q < 4; q++) d[j][q] = (1 - al) * d[j - 1][q] + al * d[j][q];
+    }
+    const r = d[deg]; return [r[0] / r[3], r[1] / r[3], r[2] / r[3]];
+  };
+  let len = 0; for (let i = 1; i < n; i++) len += Math.sqrt(d2(P[i - 1], P[i]));
+  return { at, t0, t1, ctrlLen: len };
+}
+function devFromChord(p, a, b) {              // distance of p from segment ab
+  const ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+  const L2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2]; let u = L2 > 0 ? (ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / L2 : 0; u = Math.max(0, Math.min(1, u));
+  return Math.sqrt(d2(p, [a[0] + ab[0] * u, a[1] + ab[1] * u, a[2] + ab[2] * u]));
+}
+function adaptiveSample(at, ta, tb, tol) {
+  const out = [at(ta)];
+  const rec = (t0, p0, t1, p1, depth) => {
+    const tm = (t0 + t1) / 2, pm = at(tm);
+    let split = depth < 4;
+    if (!split && depth < 14) { const q1 = at(t0 + (t1 - t0) * 0.25), q3 = at(t0 + (t1 - t0) * 0.75); split = devFromChord(pm, p0, p1) > tol || devFromChord(q1, p0, p1) > tol || devFromChord(q3, p0, p1) > tol; }
+    if (split) { rec(t0, p0, tm, pm, depth + 1); rec(tm, pm, t1, p1, depth + 1); } else out.push(p1);
+  };
+  rec(ta, out[0], tb, at(tb), 0); return out;
+}
+function paramOfPoint(ev, p) {                // nearest parameter on a spline to a 3D point (coarse scan + golden-section refine)
+  const N = 600; let bi = 0, bd = Infinity;
+  for (let i = 0; i <= N; i++) { const d = d2(ev.at(ev.t0 + (ev.t1 - ev.t0) * i / N), p); if (d < bd) { bd = d; bi = i; } }
+  let lo = ev.t0 + (ev.t1 - ev.t0) * Math.max(0, bi - 1) / N, hi = ev.t0 + (ev.t1 - ev.t0) * Math.min(N, bi + 1) / N; const gr = 0.6180339887;
+  for (let it = 0; it < 50; it++) { const c = hi - gr * (hi - lo), d = lo + gr * (hi - lo); if (d2(ev.at(c), p) < d2(ev.at(d), p)) hi = d; else lo = c; }
+  return (lo + hi) / 2;
+}
+function arcPolyline(m, basis, t1, t2, sense) {   // trimmed circle / ellipse
+  const nm = m.isA(basis, 'CIRCLE') ? 'CIRCLE' : 'ELLIPSE'; const a = m.args(basis, nm); if (!a || a[1].k !== 'ref') return null;
+  const pl = readPlacement(m, a[1].v); if (!pl) return null;
+  const r1 = numOf(a[2]), r2 = nm === 'CIRCLE' ? r1 : numOf(a[3]); if (!(r1 > 0) || !(r2 > 0)) return null;
+  const ang = tg => { if (tg.p) { const v = [tg.p[0] - pl.loc[0], tg.p[1] - pl.loc[1], tg.p[2] - pl.loc[2]]; return Math.atan2((v[0] * pl.y[0] + v[1] * pl.y[1] + v[2] * pl.y[2]) / r2, (v[0] * pl.x[0] + v[1] * pl.x[1] + v[2] * pl.x[2]) / r1); } return tg.t; };
+  const a1 = ang(t1), a2 = ang(t2); const TAU = Math.PI * 2; const md = x => ((x % TAU) + TAU) % TAU;
+  let d = sense ? md(a2 - a1) : -md(a1 - a2); if (Math.abs(d) < 1e-9) d = sense ? TAU : -TAU;
+  const n = Math.max(4, Math.ceil(Math.abs(d) / (1.5 * Math.PI / 180)));
+  const pts = []; for (let i = 0; i <= n; i++) { const t = a1 + d * i / n, c = Math.cos(t) * r1, s = Math.sin(t) * r2; pts.push([pl.loc[0] + pl.x[0] * c + pl.y[0] * s, pl.loc[1] + pl.x[1] * c + pl.y[1] * s, pl.loc[2] + pl.x[2] * c + pl.y[2] * s]); }
+  if (t1.p) pts[0] = t1.p; if (t2.p) pts[pts.length - 1] = t2.p; return pts;
+}
 /** Polyline (array of [x,y,z]) for a curve entity; null if unsupported. */
 function curvePolyline(m, id) {
   const names = m.names(id);
   if (names.includes('POLYLINE')) { const a = m.args(id, 'POLYLINE'); return a && a[1] && a[1].k === 'list' ? a[1].v.map(r => readTriple(m, r.v, 'CARTESIAN_POINT')).filter(Boolean) : null; }
-  if (names.includes('B_SPLINE_CURVE_WITH_KNOTS')) { const g = readBSplineGeom(m, id); return g ? sampleBSpline(g, Math.max(12, g.deg * 6)).pts : null; }
+  if (names.includes('B_SPLINE_CURVE_WITH_KNOTS')) { const g = readBSplineGeom(m, id); if (!g) return null; const ev = makeBSplineEval(g); return adaptiveSample(ev.at, ev.t0, ev.t1, Math.max(1e-6, ev.ctrlLen * 1.5e-5)); }
   if (names.includes('LINE')) return null;
   if (names.includes('TRIMMED_CURVE')) {
     const a = m.args(id, 'TRIMMED_CURVE'); if (!a) return null;
     const basis = a[1].k === 'ref' ? a[1].v : 0; const t1 = trimTarget(m, a[2]), t2 = trimTarget(m, a[3]);
     if (!t1 || !t2) return null;
+    const sense = !(a[4] && /F/.test(String(a[4].v)));
+    if (basis && (m.isA(basis, 'CIRCLE') || m.isA(basis, 'ELLIPSE'))) { const arc = arcPolyline(m, basis, t1, t2, sense); if (arc) return arc; }
     const g = basis && m.isA(basis, 'B_SPLINE_CURVE_WITH_KNOTS') ? readBSplineGeom(m, basis) : null;
     if (g) {
-      const s = sampleBSpline(g, Math.max(16, g.deg * 8));
-      const idx = tg => { let bi = 0, bd = Infinity; if (tg.p) s.pts.forEach((p, i) => { const d = d2(p, tg.p); if (d < bd) { bd = d; bi = i; } }); else s.ts.forEach((t, i) => { const d = Math.abs(t - tg.t); if (d < bd) { bd = d; bi = i; } }); return bi; };
-      let i1 = idx(t1), i2 = idx(t2); if (i1 > i2) [i1, i2] = [i2, i1];
-      const seg = s.pts.slice(i1, i2 + 1);
-      if (t1.p && t2.p && seg.length) { const lo = d2(seg[0], t1.p) <= d2(seg[0], t2.p); seg[0] = lo ? t1.p : t2.p; seg[seg.length - 1] = lo ? t2.p : t1.p; }
+      const ev = makeBSplineEval(g);
+      let ta = t1.p ? paramOfPoint(ev, t1.p) : t1.t, tb = t2.p ? paramOfPoint(ev, t2.p) : t2.t; if (ta > tb) [ta, tb] = [tb, ta];
+      const seg = adaptiveSample(ev.at, ta, tb, Math.max(1e-6, ev.ctrlLen * 1.5e-5));
+      if (t1.p && t2.p && seg.length > 1) { const lo = d2(seg[0], t1.p) <= d2(seg[0], t2.p); seg[0] = lo ? t1.p : t2.p; seg[seg.length - 1] = lo ? t2.p : t1.p; }
       return seg;
     }
     if (t1.p && t2.p) return [t1.p, t2.p];           // lines (and other basis curves: chord only)
@@ -1289,7 +1339,7 @@ async function render3d(first) {
   if (!occt) { occtP = null; if (nCurves) { msg.textContent = nCurves + ' wireframe curves shown (solid geometry needs the OpenCascade engine).'; } else showNoEngine(''); return; }
   if (my !== renderSeq) return;
   let res;
-  try { res = occt.ReadStepFile(new TextEncoder().encode(st.model.serialize()), { linearUnit: 'millimeter', linearDeflection: 0.1, angularDeflection: 0.5 }); }
+  try { res = occt.ReadStepFile(new TextEncoder().encode(st.model.serialize()), { linearUnit: 'millimeter', linearDeflectionType: 'bounding_box_ratio', linearDeflection: 0.0004, angularDeflection: 0.1 }); }
   catch (e) { msg.textContent = 'OpenCascade could not read this model: ' + e.message; return; }
   if (my !== renderSeq) return;
   if (modelGroup) { scene.remove(modelGroup); modelGroup.traverse(o => { if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); } }); }
@@ -1301,7 +1351,7 @@ async function render3d(first) {
     if (m.attributes.normal) g.setAttribute('normal', new THREE.Float32BufferAttribute(m.attributes.normal.array, 3)); else g.computeVertexNormals();
     g.setIndex(m.index.array);
     const col = m.color ? new THREE.Color(m.color[0], m.color[1], m.color[2]) : new THREE.Color(0x8aa4bd);
-    const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: col, metalness: 0.1, roughness: 0.6, side: THREE.DoubleSide, wireframe: wire }));
+    const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: col, metalness: 0.1, roughness: 0.6, side: THREE.DoubleSide, wireframe: wire, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 }));
     mesh.userData.idx = i; mesh.name = m.name || ''; modelGroup.add(mesh); return mesh;
   });
   (function walk(n, path) { const info = { name: n.name || '', meshes: [...(n.meshes || [])], path }; nodeInfos.push(info); (n.children || []).forEach(c => { const ci = walk(c, path + '/' + (c.name || '')); info.meshes.push(...ci.meshes); }); return info; })(res.root, '');
